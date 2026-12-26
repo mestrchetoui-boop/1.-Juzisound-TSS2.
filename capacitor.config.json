@@ -1,0 +1,23 @@
+{
+  "appId": "com.juzisound.tss2",
+  "appName": "Juzisound TSS-2",
+  "webDir": "dist",
+  "backgroundColor": "#08080A",
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "capacitor"
+  },
+  "android": {
+    "backgroundColor": "#08080A",
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
+  },
+  "ios": {
+    "backgroundColor": "#08080A",
+    "contentInset": "never",
+    "limitsNavigationsToAppBoundDomains": false,
+    "scrollEnabled": false,
+    "allowsLinkPreview": false,
+    "preferredContentMode": "mobile"
+  }
+}
