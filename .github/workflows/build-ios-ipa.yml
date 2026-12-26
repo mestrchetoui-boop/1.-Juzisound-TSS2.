@@ -1,0 +1,84 @@
+name: Build Unsigned iOS IPA (E-Sign Ready)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install web dependencies & build offline bundle
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Install Capacitor & initialize iOS project
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/ios
+          npx cap add ios || true
+          npx cap sync ios
+
+      - name: Inject native iOS CoreMIDI bridge & MainViewController
+        run: |
+          mkdir -p ios/App/App/MidiBridge
+          cp native/ios/MidiBridgePlugin.swift ios/App/App/MidiBridge/MidiBridgePlugin.swift
+          cp native/ios/MainViewController.swift ios/App/App/MainViewController.swift
+          cp ios/App/App/Info.plist /tmp/juzi_info.plist 2>/dev/null || true
+
+      - name: Enable CoreMIDI, Audio Background, Bluetooth MIDI & Fullscreen plist flags
+        run: |
+          PLIST="ios/App/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :UIRequiresFullScreen true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :UIStatusBarHidden true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :UIViewControllerBasedStatusBarAppearance false" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:1 string bluetooth-central" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:2 string bluetooth-peripheral" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'يحتاج التطبيق إلى إذن البلوتوث للاتصال بكلافيي الأورغ اللاسلكي عبر Bluetooth MIDI.'" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSBluetoothAlwaysUsageDescription 'يحتاج التطبيق إلى إذن البلوتوث للاتصال بكلافيي الأورغ اللاسلكي عبر Bluetooth MIDI.'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSBluetoothPeripheralUsageDescription string 'يحتاج التطبيق إلى إذن البلوتوث لاستقبال إشارات MIDI اللاسلكية أثناء العزف الحي.'" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSBluetoothPeripheralUsageDescription 'يحتاج التطبيق إلى إذن البلوتوث لاستقبال إشارات MIDI اللاسلكية أثناء العزف الحي.'" "$PLIST"
+
+      - name: Build unsigned iOS Release app archive (linked with CoreMIDI & AVFoundation)
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            OTHER_LDFLAGS='$(inherited) -framework CoreMIDI -framework AVFoundation' \
+            clean build
+
+      - name: Package unsigned .IPA for E-Sign / Sideloadly / AltStore
+        run: |
+          mkdir -p Payload
+          cp -r ios/build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -qry Juzisound-TSS2-Unsigned-ESign.ipa Payload
+          rm -rf Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Juzisound-TSS2-iOS-Unsigned-IPA
+          path: Juzisound-TSS2-Unsigned-ESign.ipa
+          retention-days: 30

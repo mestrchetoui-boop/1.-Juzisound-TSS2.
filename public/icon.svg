@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F6DC88"/>
+      <stop offset="45%" stop-color="#D4AF37"/>
+      <stop offset="100%" stop-color="#8A6B1C"/>
+    </linearGradient>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#17161B"/>
+      <stop offset="100%" stop-color="#070709"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="url(#gold)" stroke-width="6" opacity="0.65"/>
+  <path d="M116 256 h36 l24 -68 l34 136 l38 -176 l38 208 l34 -120 l22 20 h54" fill="none" stroke="url(#gold)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="256" y="408" text-anchor="middle" fill="#D4AF37" font-family="sans-serif" font-weight="700" font-size="48" letter-spacing="8">TSS-2</text>
+</svg>

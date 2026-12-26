@@ -1,0 +1,6 @@
+{
+  "name": "Juzisound Total Solo Sampler 2",
+  "description": "وحدة صوت حية وسامبلر احترافي بدون إنترنت يقرأ ملفات Korg Kronos و Korg Pa (PCG/KMP/KSF/PCM) و WAV و SF2 مع دعم Web MIDI والتشريق الشرقي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

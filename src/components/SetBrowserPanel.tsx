@@ -1,0 +1,872 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  FolderOpen,
+  HardDriveDownload,
+  Layers,
+  Loader2,
+  Play,
+  Search,
+  Square,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+import type {
+  KorgKmpMultisample,
+  KorgKscEntry,
+  KorgPcgProgram,
+  LazyArchiveEntry,
+  RawPcmImportOptions,
+  Sf2PresetHeader,
+} from '../types/sampler';
+import { indexFileListLazily, indexZipLazily } from '../engine/lazyZip';
+import {
+  detectKorgSetFamily,
+  getSetFamilyLabel,
+  parsePaContainerEntries,
+  parsePaMultiKmpBuffer,
+  type KorgSetFamily,
+} from '../engine/korgPaParser';
+import { parseKmpBuffer, parseKscBuffer, parsePcgBuffer } from '../engine/korgParser';
+import { formatBytes, NOTE_NAMES_LATIN } from '../engine/maqamat';
+import { indexSf2Lazily, type Sf2LazyIndex } from '../engine/sf2Parser';
+
+interface SetBrowserPanelProps {
+  rawOptions: RawPcmImportOptions;
+  onChangeRawOptions: (next: RawPcmImportOptions) => void;
+  auditioningId: string | null;
+  onStopAudition: () => void;
+  onAuditionPcg: (prog: KorgPcgProgram, allPcgs: KorgPcgProgram[], kmps: KorgKmpMultisample[], kscs: KorgKscEntry[], entries: LazyArchiveEntry[]) => Promise<void>;
+  onLoadLivePcg: (prog: KorgPcgProgram, allPcgs: KorgPcgProgram[], kmps: KorgKmpMultisample[], kscs: KorgKscEntry[], entries: LazyArchiveEntry[]) => Promise<void>;
+  onSavePcg: (prog: KorgPcgProgram, allPcgs: KorgPcgProgram[], kmps: KorgKmpMultisample[], kscs: KorgKscEntry[], entries: LazyArchiveEntry[]) => Promise<void>;
+  onAuditionKmp: (kmp: KorgKmpMultisample, entries: LazyArchiveEntry[]) => Promise<void>;
+  onLoadLiveKmp: (kmp: KorgKmpMultisample, entries: LazyArchiveEntry[]) => Promise<void>;
+  onSaveKmp: (kmp: KorgKmpMultisample, entries: LazyArchiveEntry[]) => Promise<void>;
+  onAuditionSf2: (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) => Promise<void>;
+  onLoadLiveSf2: (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) => Promise<void>;
+  onSaveSf2: (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) => Promise<void>;
+  onAuditionSamples: (entries: LazyArchiveEntry[], name: string, auditionKey: string) => Promise<void>;
+  onLoadLiveSamples: (entries: LazyArchiveEntry[], name: string) => Promise<void>;
+  onSaveSamples: (entries: LazyArchiveEntry[], name: string) => Promise<void>;
+  busyMessage: string | null;
+}
+
+type BrowserTab = 'programs' | 'combis' | 'perform' | 'kbdset' | 'setlists' | 'kmp' | 'sf2' | 'samples';
+
+export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
+  rawOptions,
+  onChangeRawOptions,
+  auditioningId,
+  onStopAudition,
+  onAuditionPcg,
+  onLoadLivePcg,
+  onSavePcg,
+  onAuditionKmp,
+  onLoadLiveKmp,
+  onSaveKmp,
+  onAuditionSf2,
+  onLoadLiveSf2,
+  onSaveSf2,
+  onAuditionSamples,
+  onLoadLiveSamples,
+  onSaveSamples,
+  busyMessage,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [sourceLabel, setSourceLabel] = useState<string | null>(null);
+  const [sourceSize, setSourceSize] = useState<number>(0);
+  const [entries, setEntries] = useState<LazyArchiveEntry[]>([]);
+  const [allPcgItems, setAllPcgItems] = useState<KorgPcgProgram[]>([]);
+  const [kmpList, setKmpList] = useState<KorgKmpMultisample[]>([]);
+  const [kscEntries, setKscEntries] = useState<KorgKscEntry[]>([]);
+  const [sf2Index, setSf2Index] = useState<Sf2LazyIndex | null>(null);
+  const [selectedSampleIds, setSelectedSampleIds] = useState<Set<string>>(new Set());
+  const [batchName, setBatchName] = useState('');
+
+  const [tab, setTab] = useState<BrowserTab>('programs');
+  const [setFamily, setSetFamily] = useState<KorgSetFamily>('generic');
+  const [search, setSearch] = useState('');
+  const [indexing, setIndexing] = useState(false);
+  const [indexStatus, setIndexStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const programs = useMemo(
+    () => allPcgItems.filter((p) => p.kind === 'program'),
+    [allPcgItems]
+  );
+  const combis = useMemo(
+    () => allPcgItems.filter((p) => p.kind === 'combi'),
+    [allPcgItems]
+  );
+  const performs = useMemo(
+    () => allPcgItems.filter((p) => p.kind === 'perform'),
+    [allPcgItems]
+  );
+  const kbdsets = useMemo(
+    () => allPcgItems.filter((p) => p.kind === 'kbdset'),
+    [allPcgItems]
+  );
+  const setlistsAndMs = useMemo(
+    () => allPcgItems.filter((p) => p.kind === 'setlist' || p.kind === 'multisample'),
+    [allPcgItems]
+  );
+  const sampleEntries = useMemo(
+    () => entries.filter((e) => e.ext === '.wav' || e.ext === '.ksf' || e.ext === '.pcm'),
+    [entries]
+  );
+
+  const ingestEntries = async (label: string, size: number, indexed: LazyArchiveEntry[]) => {
+    setError(null);
+    setIndexing(true);
+    setSourceLabel(label);
+    setSourceSize(size);
+    setEntries(indexed);
+    setSelectedSampleIds(new Set());
+    setAllPcgItems([]);
+    setKmpList([]);
+    setKscEntries([]);
+    setSf2Index(null);
+
+    const family = detectKorgSetFamily(indexed);
+    setSetFamily(family);
+
+    const parsedPcgs: KorgPcgProgram[] = [];
+    const parsedKmps: KorgKmpMultisample[] = [];
+    const parsedKscs: KorgKscEntry[] = [];
+
+    try {
+      // Lazy index ONLY metadata files (.KSC, .PCG, .PRF, .KST, .KMP) — ZERO PCM audio bytes loaded!
+      const kscFiles = indexed.filter((e) => e.ext === '.ksc');
+      const pcgFiles = indexed.filter((e) => e.ext === '.pcg');
+      const prfFiles = indexed.filter((e) => e.ext === '.prf');
+      const kstFiles = indexed.filter((e) => e.ext === '.kst');
+      const kmpFiles = indexed.filter((e) => e.ext === '.kmp');
+
+      for (let i = 0; i < kscFiles.length; i++) {
+        setIndexStatus(`قراءة فهرس KSC (${i + 1}/${kscFiles.length}): ${kscFiles[i].name}`);
+        try {
+          const buf = await kscFiles[i].readBytes();
+          parsedKscs.push(...parseKscBuffer(buf, kscFiles[i].path));
+        } catch {
+          // skip unreadable script
+        }
+      }
+
+      for (let i = 0; i < pcgFiles.length; i++) {
+        const pf = pcgFiles[i];
+        setIndexStatus(`قراءة أصوات PCG (${i + 1}/${pcgFiles.length}): ${pf.name}`);
+        try {
+          const buf = await pf.readBytes();
+          const inPaSound = /\/sound\//i.test(pf.path.replace(/\\/g, '/'));
+          if (inPaSound) {
+            const paItems = parsePaContainerEntries(buf, pf.path, 'program');
+            parsedPcgs.push(...(paItems.length > 0 ? paItems : parsePcgBuffer(buf, pf.path)));
+          } else {
+            const kronosItems = parsePcgBuffer(buf, pf.path);
+            if (kronosItems.length <= 1 && (family === 'pa3x' || family === 'pa4x-5x' || family === 'pa-mixed')) {
+              const paItems = parsePaContainerEntries(buf, pf.path, 'program');
+              parsedPcgs.push(...(paItems.length > 0 ? paItems : kronosItems));
+            } else {
+              parsedPcgs.push(...kronosItems);
+            }
+          }
+        } catch {
+          // continue indexing
+        }
+      }
+
+      // Pa3X PERFORM/*.PRF
+      for (let i = 0; i < prfFiles.length; i++) {
+        setIndexStatus(`قراءة PERFORM (Pa3X) (${i + 1}/${prfFiles.length}): ${prfFiles[i].name}`);
+        try {
+          const buf = await prfFiles[i].readBytes();
+          parsedPcgs.push(...parsePaContainerEntries(buf, prfFiles[i].path, 'perform'));
+        } catch {
+          // continue indexing
+        }
+      }
+
+      // Pa4X / Pa5X / Pa1000 / Pa700 KBDSET/*.KST
+      for (let i = 0; i < kstFiles.length; i++) {
+        setIndexStatus(`قراءة KBDSET (Pa4X/5X) (${i + 1}/${kstFiles.length}): ${kstFiles[i].name}`);
+        try {
+          const buf = await kstFiles[i].readBytes();
+          parsedPcgs.push(...parsePaContainerEntries(buf, kstFiles[i].path, 'kbdset'));
+        } catch {
+          // continue indexing
+        }
+      }
+
+      // Korg Kronos KMP + Korg Pa MULTISMP/RAM.KMP multi-bank files
+      for (let i = 0; i < kmpFiles.length; i++) {
+        setIndexStatus(`قراءة خرائط المفاتيح KMP (${i + 1}/${kmpFiles.length}): ${kmpFiles[i].name}`);
+        try {
+          const buf = await kmpFiles[i].readBytes();
+          const multi = parsePaMultiKmpBuffer(buf, kmpFiles[i].path);
+          if (multi.length > 1) {
+            parsedKmps.push(...multi);
+          } else {
+            parsedKmps.push(parseKmpBuffer(buf, kmpFiles[i].path));
+          }
+        } catch {
+          // continue indexing
+        }
+      }
+
+      setKscEntries(parsedKscs);
+      setAllPcgItems(parsedPcgs);
+      setKmpList(parsedKmps);
+
+      const progCount = parsedPcgs.filter((p) => p.kind === 'program').length;
+      const combiCount = parsedPcgs.filter((p) => p.kind === 'combi').length;
+      const kstCount = parsedPcgs.filter((p) => p.kind === 'kbdset').length;
+      const prfCount = parsedPcgs.filter((p) => p.kind === 'perform').length;
+      if (progCount > 0) setTab('programs');
+      else if (kstCount > 0) setTab('kbdset');
+      else if (prfCount > 0) setTab('perform');
+      else if (combiCount > 0) setTab('combis');
+      else if (parsedKmps.length > 0) setTab('kmp');
+      else setTab('samples');
+
+      setIndexStatus(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'حدث خطأ أثناء فهرسة الملفات.');
+      setIndexStatus(null);
+    } finally {
+      setIndexing(false);
+    }
+  };
+
+  const handleFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+    setError(null);
+
+    if (files.length === 1 && /\.(zip|set)$/i.test(files[0].name)) {
+      const zipFile = files[0];
+      setIndexing(true);
+      setIndexStatus(`قراءة فهرس الأرشيف دون استهلاك الرام: ${zipFile.name}...`);
+      try {
+        const indexed = await indexZipLazily(zipFile);
+        await ingestEntries(zipFile.name, zipFile.size, indexed);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر قراءة ملف الأرشيف ZIP/SET.');
+        setIndexing(false);
+        setIndexStatus(null);
+      }
+      return;
+    }
+
+    if (files.length === 1 && /\.sf2$/i.test(files[0].name)) {
+      const sf2File = files[0];
+      setIndexing(true);
+      setIndexStatus(`فهرسة أصوات SF2: ${sf2File.name}...`);
+      try {
+        const idx = await indexSf2Lazily(sf2File);
+        setSourceLabel(sf2File.name);
+        setSourceSize(sf2File.size);
+        setEntries([]);
+        setAllPcgItems([]);
+        setKmpList([]);
+        setKscEntries([]);
+        setSf2Index(idx);
+        setTab('sf2');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'تعذر تحليل ملف SF2.');
+      } finally {
+        setIndexing(false);
+        setIndexStatus(null);
+      }
+      return;
+    }
+
+    const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+    const indexed = indexFileListLazily(files);
+    const label =
+      (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] ||
+      (files.length === 1 ? files[0].name : `${files.length} ملفات`);
+    await ingestEntries(label, totalSize, indexed);
+  };
+
+  const toggleSampleSelect = (id: string) => {
+    setSelectedSampleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const q = search.trim().toLowerCase();
+  const filteredPrograms = useMemo(
+    () => (q ? programs.filter((p) => p.name.toLowerCase().includes(q) || p.bankName.toLowerCase().includes(q)) : programs),
+    [programs, q]
+  );
+  const filteredCombis = useMemo(
+    () => (q ? combis.filter((p) => p.name.toLowerCase().includes(q) || p.bankName.toLowerCase().includes(q)) : combis),
+    [combis, q]
+  );
+  const filteredPerforms = useMemo(
+    () => (q ? performs.filter((p) => p.name.toLowerCase().includes(q) || p.bankName.toLowerCase().includes(q)) : performs),
+    [performs, q]
+  );
+  const filteredKbdsets = useMemo(
+    () => (q ? kbdsets.filter((p) => p.name.toLowerCase().includes(q) || p.bankName.toLowerCase().includes(q)) : kbdsets),
+    [kbdsets, q]
+  );
+  const filteredSetlists = useMemo(
+    () => (q ? setlistsAndMs.filter((p) => p.name.toLowerCase().includes(q) || p.bankName.toLowerCase().includes(q)) : setlistsAndMs),
+    [setlistsAndMs, q]
+  );
+  const filteredKmp = useMemo(
+    () => (q ? kmpList.filter((k) => k.name.toLowerCase().includes(q)) : kmpList),
+    [kmpList, q]
+  );
+  const filteredSf2 = useMemo(
+    () => (!sf2Index ? [] : q ? sf2Index.presets.filter((p) => p.name.toLowerCase().includes(q)) : sf2Index.presets),
+    [sf2Index, q]
+  );
+  const filteredSamples = useMemo(
+    () => (q ? sampleEntries.filter((e) => e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q)) : sampleEntries),
+    [sampleEntries, q]
+  );
+
+  const selectedEntries = useMemo(
+    () => sampleEntries.filter((e) => selectedSampleIds.has(e.id)),
+    [sampleEntries, selectedSampleIds]
+  );
+
+  const isBusy = indexing || !!busyMessage;
+
+  const renderAuditionButton = (itemId: string, onClick: () => void) => {
+    const isPlaying = auditioningId === itemId;
+    return (
+      <button
+        type="button"
+        disabled={isBusy && !isPlaying}
+        onClick={isPlaying ? onStopAudition : onClick}
+        className={`flex items-center gap-1 px-2.5 py-1 text-xs font-bold rounded border transition-colors cursor-pointer whitespace-nowrap ${
+          isPlaying
+            ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+            : 'bg-[#17130A] border-[#6E5620] text-[#F5D67A] hover:border-[#D4AF37]'
+        }`}
+        title="سماع ومعاينة الصوت قبل حفظه"
+      >
+        {isPlaying ? <Square className="w-3 h-3" /> : <Volume2 className="w-3.5 h-3.5" />}
+        <span>{isPlaying ? 'إيقاف' : 'سماع'}</span>
+      </button>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) void handleFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) void handleFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Compact Upload & PCM Decoder Header */}
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDragging(true);
+        }}
+        onDragLeave={() => setIsDragging(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDragging(false);
+          if (e.dataTransfer.files) void handleFiles(e.dataTransfer.files);
+        }}
+        className={`chassis-surface rounded-md border border-dashed p-3.5 transition-colors ${
+          isDragging ? 'border-[#F3D37A] bg-[#1C180E]' : 'border-[#4D3F1F]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-bold text-[#F3D37A]">
+              متصفح سيتات Korg Kronos / Pa وملفات SF2 / WAV
+            </h2>
+            <p className="text-[11px] text-[#A89E84]">
+              يقرأ جميع البرامج (Programs) والـ Combi وملفات KSC/KMP بأسمائها الحقيقية دون تحميل العينات في الرام.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-gradient-to-b from-[#DFBD56] to-[#A6811E] text-[#09090B] text-xs font-bold border border-[#F8E29B] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>فتح ملفات / سيت</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => folderInputRef.current?.click()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#4D3F1F] bg-[#121116] text-[#E5C158] hover:border-[#D4AF37] text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>مجلد سيت</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-2.5 pt-2.5 border-t border-[#241E14] flex flex-wrap items-center gap-2.5 text-[11px] text-[#B7AC90]">
+          <select
+            value={rawOptions.endianness}
+            onChange={(e) => onChangeRawOptions({ ...rawOptions, endianness: e.target.value as 'be' | 'le' })}
+            className="bg-[#09090C] border border-[#382F1C] rounded px-1.5 py-0.5 text-[#F2E9CF] font-mono"
+          >
+            <option value="be">16-bit BE (Korg)</option>
+            <option value="le">16-bit LE (PC)</option>
+          </select>
+          <select
+            value={rawOptions.sampleRate}
+            onChange={(e) => onChangeRawOptions({ ...rawOptions, sampleRate: Number(e.target.value) as 22050 | 32000 | 44100 | 48000 })}
+            className="bg-[#09090C] border border-[#382F1C] rounded px-1.5 py-0.5 text-[#F2E9CF] font-mono"
+          >
+            <option value={48000}>48000 Hz</option>
+            <option value={44100}>44100 Hz</option>
+            <option value={32000}>32000 Hz</option>
+            <option value={22050}>22050 Hz</option>
+          </select>
+          <select
+            value={rawOptions.channels}
+            onChange={(e) => onChangeRawOptions({ ...rawOptions, channels: Number(e.target.value) as 1 | 2 })}
+            className="bg-[#09090C] border border-[#382F1C] rounded px-1.5 py-0.5 text-[#F2E9CF]"
+          >
+            <option value={1}>Mono</option>
+            <option value={2}>Stereo</option>
+          </select>
+          <select
+            value={rawOptions.rootKey}
+            onChange={(e) => onChangeRawOptions({ ...rawOptions, rootKey: Number(e.target.value) })}
+            className="bg-[#09090C] border border-[#382F1C] rounded px-1.5 py-0.5 text-[#F2E9CF] font-mono"
+          >
+            {[36, 48, 50, 52, 55, 57, 60, 62, 64, 67, 69, 72].map((m) => (
+              <option key={m} value={m}>
+                Root {NOTE_NAMES_LATIN[m % 12]}{Math.floor(m / 12) - 1}
+              </option>
+            ))}
+          </select>
+          <label className="flex items-center gap-1 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rawOptions.autoLoop}
+              onChange={(e) => onChangeRawOptions({ ...rawOptions, autoLoop: e.target.checked })}
+              className="accent-[#D4AF37]"
+            />
+            <span>Loop تلقائي</span>
+          </label>
+        </div>
+      </div>
+
+      {(indexStatus || busyMessage) && (
+        <div className="rounded border border-[#6E5620] bg-[#161209] px-3 py-2 flex items-center gap-2 text-xs text-[#F3D37A]">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span className="truncate">{busyMessage || indexStatus}</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded border border-[#7C3227] bg-[#1B0D0B] px-3 py-2 text-xs text-[#F4A599]">
+          {error}
+        </div>
+      )}
+
+      {sourceLabel && (
+        <section className="chassis-surface rounded-md border border-[#2B2417] p-3 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs text-[#F3D37A] font-bold min-w-0">
+              <Archive className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono truncate" dir="ltr">{sourceLabel}</span>
+              <span className="text-[#D4AF37] shrink-0">· {getSetFamilyLabel(setFamily)}</span>
+              <span className="text-[#9E947A] font-mono shrink-0">({formatBytes(sourceSize)})</span>
+              {kscEntries.length > 0 && (
+                <span className="text-[#D4AF37] font-mono shrink-0">· KSC:{kscEntries.length}</span>
+              )}
+            </div>
+
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-[#8C8269] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="بحث بالاسم أو البنك..."
+                className="w-full bg-[#09090C] border border-[#342C1B] rounded pr-8 pl-2.5 py-1 text-xs text-[#F2EFE7] placeholder-[#6E6652] focus:outline-none focus:border-[#D4AF37]"
+              />
+            </div>
+          </div>
+
+          {/* Complete Kronos/Pa Browser Tabs */}
+          <div className="flex flex-wrap items-center gap-1">
+            {programs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('programs')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'programs'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                Programs ({programs.length})
+              </button>
+            )}
+            {combis.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('combis')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'combis'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                Combi ({combis.length})
+              </button>
+            )}
+            {performs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('perform')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'perform'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                Perform Pa3X ({performs.length})
+              </button>
+            )}
+            {kbdsets.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('kbdset')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'kbdset'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                KBDSET ({kbdsets.length})
+              </button>
+            )}
+            {setlistsAndMs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('setlists')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'setlists'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                SetList/MS ({setlistsAndMs.length})
+              </button>
+            )}
+            {kmpList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('kmp')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'kmp'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                KMP ({kmpList.length})
+              </button>
+            )}
+            {sf2Index && (
+              <button
+                type="button"
+                onClick={() => setTab('sf2')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'sf2'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                SF2 ({sf2Index.presets.length})
+              </button>
+            )}
+            {sampleEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('samples')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'samples'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                WAV/KSF/PCM ({sampleEntries.length})
+              </button>
+            )}
+          </div>
+
+          {tab === 'samples' && selectedEntries.length > 0 && (
+            <div className="rounded border border-[#6E5620] bg-[#15120A] p-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-[#F3D37A]">
+                <Layers className="w-3.5 h-3.5" />
+                <span>دمج {selectedEntries.length} عينة</span>
+                <input
+                  type="text"
+                  value={batchName}
+                  onChange={(e) => setBatchName(e.target.value)}
+                  placeholder="اسم الصوت..."
+                  className="bg-[#09090C] border border-[#4D3F1F] rounded px-2 py-0.5 text-xs text-[#F2EFE7] w-36"
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                {renderAuditionButton('batch', () =>
+                  void onAuditionSamples(
+                    selectedEntries,
+                    batchName.trim() || selectedEntries[0].name.replace(/\.[^.]+$/, ''),
+                    'batch'
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() =>
+                    void onSaveSamples(
+                      selectedEntries,
+                      batchName.trim() || selectedEntries[0].name.replace(/\.[^.]+$/, '')
+                    )
+                  }
+                  className="px-2.5 py-1 text-xs font-bold rounded bg-[#D4AF37] text-[#09090B] cursor-pointer"
+                >
+                  حفظ
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="max-h-[460px] overflow-y-auto divide-y divide-[#252016] border border-[#252016] rounded-md bg-[#0A0A0D]">
+            {(tab === 'programs' || tab === 'combis' || tab === 'perform' || tab === 'kbdset' || tab === 'setlists') &&
+              (tab === 'programs'
+                ? filteredPrograms
+                : tab === 'combis'
+                  ? filteredCombis
+                  : tab === 'perform'
+                    ? filteredPerforms
+                    : tab === 'kbdset'
+                      ? filteredKbdsets
+                      : filteredSetlists).map((prog) => (
+                <div
+                  key={prog.id}
+                  className="px-3 py-2.5 flex flex-col gap-2 hover:bg-[#13110D]"
+                >
+                  {/* Top Line: FULL sound name with zero ellipsis */}
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                    <span className="font-mono text-[11px] font-bold text-[#D4AF37] shrink-0" dir="ltr">
+                      {prog.bankName}:{String(prog.programIndex).padStart(3, '0')}
+                    </span>
+                    <span className="font-bold text-sm sm:text-[15px] text-[#F5EFE2] break-words leading-snug">
+                      {prog.name}
+                    </span>
+                    {prog.kind === 'combi' && prog.linkedTimbres.length > 0 && (
+                      <span className="font-mono text-[10px] text-[#9E947A] shrink-0">
+                        ({prog.linkedTimbres.length}T)
+                      </span>
+                    )}
+                  </div>
+                  {/* Bottom Line: Preview / Play / Save actions */}
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {renderAuditionButton(prog.id, () =>
+                      void onAuditionPcg(prog, allPcgItems, kmpList, kscEntries, entries)
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onLoadLivePcg(prog, allPcgItems, kmpList, kscEntries, entries)}
+                      className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                      title="فتح على الكلافيي"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>عزف</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onSavePcg(prog, allPcgItems, kmpList, kscEntries, entries)}
+                      className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
+                    >
+                      <HardDriveDownload className="w-3 h-3" />
+                      <span>إضافة لمكتبتي</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+            {tab === 'kmp' &&
+              filteredKmp.map((kmp) => (
+                <div
+                  key={kmp.id}
+                  className="px-3 py-2.5 flex flex-col gap-2 hover:bg-[#13110D]"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                    <span className="font-bold text-sm sm:text-[15px] text-[#F5EFE2] break-words leading-snug">
+                      {kmp.name}
+                    </span>
+                    <span className="text-[11px] text-[#9E947A] font-mono shrink-0">
+                      ({kmp.zones.length} Zones)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {renderAuditionButton(kmp.id, () => void onAuditionKmp(kmp, entries))}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onLoadLiveKmp(kmp, entries)}
+                      className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>عزف</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onSaveKmp(kmp, entries)}
+                      className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
+                    >
+                      <HardDriveDownload className="w-3 h-3" />
+                      <span>إضافة لمكتبتي</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+            {tab === 'sf2' &&
+              sf2Index &&
+              filteredSf2.map((preset) => (
+                <div
+                  key={preset.id}
+                  className="px-3 py-2.5 flex flex-col gap-2 hover:bg-[#13110D]"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                    <span className="font-mono text-[11px] font-bold text-[#D4AF37] shrink-0" dir="ltr">
+                      B{preset.bank}:P{preset.program + 1}
+                    </span>
+                    <span className="font-bold text-sm sm:text-[15px] text-[#F5EFE2] break-words leading-snug">
+                      {preset.name}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {renderAuditionButton(preset.id, () => void onAuditionSf2(sf2Index, preset))}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onLoadLiveSf2(sf2Index, preset)}
+                      className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>عزف</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onSaveSf2(sf2Index, preset)}
+                      className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
+                    >
+                      <HardDriveDownload className="w-3 h-3" />
+                      <span>إضافة لمكتبتي</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+
+            {tab === 'samples' &&
+              filteredSamples.slice(0, 500).map((entry) => {
+                const checked = selectedSampleIds.has(entry.id);
+                const cleanName = entry.name.replace(/\.[^.]+$/, '');
+                return (
+                  <div
+                    key={entry.id}
+                    className={`px-3 py-2.5 flex flex-col gap-2 hover:bg-[#13110D] ${
+                      checked ? 'bg-[#19150C]' : ''
+                    }`}
+                  >
+                    <label className="flex items-start gap-2 min-w-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSampleSelect(entry.id)}
+                        className="accent-[#D4AF37] shrink-0 mt-0.5"
+                      />
+                      <span className="font-mono text-xs sm:text-sm font-bold text-[#E5C158] break-all leading-snug" dir="ltr">
+                        {entry.name}
+                      </span>
+                      <span className="text-[10px] text-[#7D745F] font-mono shrink-0 mt-0.5">
+                        {formatBytes(entry.size)}
+                      </span>
+                    </label>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {renderAuditionButton(entry.id, () =>
+                        void onAuditionSamples([entry], cleanName, entry.id)
+                      )}
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void onLoadLiveSamples([entry], cleanName)}
+                        className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>عزف</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void onSaveSamples([entry], cleanName)}
+                        className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
+                      >
+                        <HardDriveDownload className="w-3 h-3" />
+                        <span>إضافة لمكتبتي</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+            {((tab === 'programs' && filteredPrograms.length === 0) ||
+              (tab === 'combis' && filteredCombis.length === 0) ||
+              (tab === 'perform' && filteredPerforms.length === 0) ||
+              (tab === 'kbdset' && filteredKbdsets.length === 0) ||
+              (tab === 'setlists' && filteredSetlists.length === 0) ||
+              (tab === 'kmp' && filteredKmp.length === 0) ||
+              (tab === 'sf2' && filteredSf2.length === 0) ||
+              (tab === 'samples' && filteredSamples.length === 0)) && (
+              <div className="px-4 py-6 text-xs text-[#9E947A] text-center">
+                لا توجد نتائج مطابقة للبحث.
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+};

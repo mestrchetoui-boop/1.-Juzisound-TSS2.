@@ -1,0 +1,967 @@
+import type {
+  InstrumentSettings,
+  LoadedInstrument,
+  VoiceTelemetry,
+  ZoneMetadata,
+} from '../types/sampler';
+import { midiToFrequencyHz, midiToNoteName } from './maqamat';
+
+interface ActiveVoice {
+  source: AudioBufferSourceNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  panner: StereoPannerNode;
+  delayedVibratoGain: GainNode;
+  zone: ZoneMetadata;
+  midiNote: number;
+  rawNote: number;
+  velocity: number;
+  isReleasing: boolean;
+}
+
+/**
+ * Generates a lush stereo concert hall Impulse Response AudioBuffer
+ * purely via Schroeder/exponentially-decaying filtered stereo noise math.
+ * ZERO OscillatorNode used anywhere in this engine.
+ */
+function createHallImpulseResponse(ctx: AudioContext, durationSec = 2.8, decay = 2.65): AudioBuffer {
+  const sampleRate = ctx.sampleRate;
+  const length = Math.floor(sampleRate * durationSec);
+  const impulse = ctx.createBuffer(2, length, sampleRate);
+
+  const left = impulse.getChannelData(0);
+  const right = impulse.getChannelData(1);
+
+  const earlyTaps: [number, number, number][] = [
+    [0.011, 0.36, 0.22],
+    [0.019, 0.25, 0.34],
+    [0.029, 0.31, 0.20],
+    [0.041, 0.22, 0.30],
+    [0.056, 0.17, 0.25],
+    [0.074, 0.14, 0.19],
+    [0.095, 0.10, 0.14],
+  ];
+  for (const [sec, lGain, rGain] of earlyTaps) {
+    const idx = Math.floor(sec * sampleRate);
+    if (idx < length) {
+      left[idx] += lGain;
+      right[idx] += rGain;
+    }
+  }
+
+  let lpL = 0;
+  let lpR = 0;
+  let seed = 133791;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  const preDelay = Math.floor(0.016 * sampleRate);
+  for (let i = preDelay; i < length; i++) {
+    const progress = (i - preDelay) / (length - preDelay);
+    const env = Math.pow(1 - progress, decay);
+    const alpha = 0.30 - progress * 0.17;
+    lpL += alpha * (nextRand() - lpL);
+    lpR += alpha * (nextRand() - lpR);
+    left[i] += lpL * env * 0.56;
+    right[i] += lpR * env * 0.56;
+  }
+
+  return impulse;
+}
+
+/**
+ * Generates a pure control-rate sine AudioBuffer for sample-accurate vibrato & chorus modulation
+ * without ever constructing an OscillatorNode.
+ */
+function createControlSineBuffer(ctx: AudioContext, rateHz: number): AudioBuffer {
+  const sampleRate = ctx.sampleRate;
+  const length = Math.max(512, Math.round(sampleRate / rateHz));
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) {
+    data[i] = Math.sin((2 * Math.PI * i) / length);
+  }
+  return buffer;
+}
+
+/**
+ * Juzisound Total Solo Sampler 2 — "روح الكرونوس" Realistic Live Synth Engine.
+ * Signal Chain:
+ *   AudioBufferSourceNode (Real PCM + Velocity Zones + Seamless Loop)
+ *     -> Per-Voice Dynamic Lowpass BiquadFilterNode (responds to Key Velocity!)
+ *     -> Voice Envelope GainNode (Attack/Release + Velocity Curve)
+ *     -> StereoPannerNode
+ *     -> 3-Band Warm Kronos EQ (+2dB Low @110Hz, -1.5dB Mid @1.2kHz, +2dB High @6.2kHz)
+ *     -> Stereo Chorus (Dual Modulated DelayNode L/R, zero OscillatorNode!)
+ *     -> Stereo Concert Hall ConvolverNode Reverb
+ *     -> Master Gain -> Stage Limiter Compressor -> AnalyserNode VU -> Destination
+ */
+export class JuzisoundAudioEngine {
+  private ctx: AudioContext | null = null;
+  private voiceBus: GainNode | null = null;
+  private eqLow: BiquadFilterNode | null = null;
+  private eqMid: BiquadFilterNode | null = null;
+  private eqHigh: BiquadFilterNode | null = null;
+  private dryGain: GainNode | null = null;
+  private chorusWetGain: GainNode | null = null;
+  private chorusLfoSrc: AudioBufferSourceNode | null = null;
+  private wetGain: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
+  private masterGain: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private lfoSource: AudioBufferSourceNode | null = null;
+  private lfoDepthGain: GainNode | null = null;
+
+  private loaded: LoadedInstrument | null = null;
+  private masterVolume = 0.85;
+  private settings: InstrumentSettings = {
+    attackMs: 10,
+    releaseMs: 280,
+    reverbMix: 0.26,
+    chorusMix: 0.22,
+    filterBrightness: 0.78,
+    warmEqEnabled: true,
+    glideMs: 45,
+    playMode: 'mono',
+    octaveShift: 0,
+    pitchBendRange: 2,
+  };
+
+  private tashreeqCents: number[] = new Array(12).fill(0);
+  private pitchBend = 0;
+  private modulation = 0;
+  private superArticulation = false;
+  private sustainPedal = false;
+
+  private monoVoice: ActiveVoice | null = null;
+  private monoNoteStack: Array<{ rawNote: number; velocity: number }> = [];
+  private polyVoices: Map<number, ActiveVoice> = new Map();
+  private sustainedNotes: Set<number> = new Set();
+
+  private auditionTimers: number[] = [];
+  private auditionVoices: ActiveVoice[] = [];
+
+  private analyserFloatBuf = new Float32Array(2048);
+  private peakHold = 0;
+  private peakDecayTs = 0;
+
+  private onTelemetry?: (t: VoiceTelemetry) => void;
+
+  constructor(onTelemetry?: (t: VoiceTelemetry) => void) {
+    this.onTelemetry = onTelemetry;
+  }
+
+  public setTelemetryCallback(cb: (t: VoiceTelemetry) => void): void {
+    this.onTelemetry = cb;
+  }
+
+  public ensureContext(): AudioContext {
+    if (!this.ctx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+
+      const voiceBus = ctx.createGain();
+      voiceBus.gain.value = 1.0;
+
+      // 3-Band Warm Kronos Studio EQ
+      const eqLow = ctx.createBiquadFilter();
+      eqLow.type = 'lowshelf';
+      eqLow.frequency.value = 110;
+      eqLow.gain.value = this.settings.warmEqEnabled ? 2.0 : 0;
+
+      const eqMid = ctx.createBiquadFilter();
+      eqMid.type = 'peaking';
+      eqMid.frequency.value = 1200;
+      eqMid.Q.value = 1.1;
+      eqMid.gain.value = this.settings.warmEqEnabled ? -1.5 : 0;
+
+      const eqHigh = ctx.createBiquadFilter();
+      eqHigh.type = 'highshelf';
+      eqHigh.frequency.value = 6200;
+      eqHigh.gain.value = this.settings.warmEqEnabled ? 2.0 : 0;
+
+      voiceBus.connect(eqLow);
+      eqLow.connect(eqMid);
+      eqMid.connect(eqHigh);
+
+      // Stereo Chorus (Dual-Tap Modulated Delay L/R using pure AudioBuffer control sine!)
+      const chorusDelayL = ctx.createDelay(0.08);
+      chorusDelayL.delayTime.value = 0.015;
+      const chorusDelayR = ctx.createDelay(0.08);
+      chorusDelayR.delayTime.value = 0.021;
+
+      const chorusPanL = ctx.createStereoPanner();
+      chorusPanL.pan.value = -0.78;
+      const chorusPanR = ctx.createStereoPanner();
+      chorusPanR.pan.value = 0.78;
+
+      const chorusLfoBuf = createControlSineBuffer(ctx, 0.72);
+      const chorusLfoSrc = ctx.createBufferSource();
+      chorusLfoSrc.buffer = chorusLfoBuf;
+      chorusLfoSrc.loop = true;
+
+      const chorusDepthL = ctx.createGain();
+      chorusDepthL.gain.value = 0.0028; // ±2.8ms gentle lush sweep
+      const chorusDepthR = ctx.createGain();
+      chorusDepthR.gain.value = -0.0031; // inverted polarity for true stereo width
+
+      chorusLfoSrc.connect(chorusDepthL);
+      chorusLfoSrc.connect(chorusDepthR);
+      chorusDepthL.connect(chorusDelayL.delayTime);
+      chorusDepthR.connect(chorusDelayR.delayTime);
+      chorusLfoSrc.start();
+
+      const chorusWetGain = ctx.createGain();
+      chorusWetGain.gain.value = this.settings.chorusMix * 0.42;
+
+      eqHigh.connect(chorusDelayL);
+      eqHigh.connect(chorusDelayR);
+      chorusDelayL.connect(chorusPanL);
+      chorusDelayR.connect(chorusPanR);
+      chorusPanL.connect(chorusWetGain);
+      chorusPanR.connect(chorusWetGain);
+
+      // Stereo Hall Reverb (ConvolverNode)
+      const convolver = ctx.createConvolver();
+      convolver.buffer = createHallImpulseResponse(ctx, 2.8, 2.65);
+
+      const dryGain = ctx.createGain();
+      dryGain.gain.value = 1 - this.settings.reverbMix * 0.35;
+
+      const wetGain = ctx.createGain();
+      wetGain.gain.value = this.settings.reverbMix * 0.88;
+
+      eqHigh.connect(dryGain);
+      eqHigh.connect(convolver);
+      chorusWetGain.connect(convolver); // Subtle chorus-fed hall tail adds huge Kronos depth!
+      convolver.connect(wetGain);
+
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = this.masterVolume;
+
+      dryGain.connect(masterGain);
+      chorusWetGain.connect(masterGain);
+      wetGain.connect(masterGain);
+
+      // Stage Master Limiter
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -2.5;
+      compressor.knee.value = 9;
+      compressor.ratio.value = 3.8;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.09;
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.72;
+
+      masterGain.connect(compressor);
+      compressor.connect(analyser);
+      analyser.connect(ctx.destination);
+
+      // Control-rate vibrato LFO (Mod Wheel CC1) via pure AudioBuffer loop
+      const lfoBuffer = createControlSineBuffer(ctx, 5.5);
+      const lfoSource = ctx.createBufferSource();
+      lfoSource.buffer = lfoBuffer;
+      lfoSource.loop = true;
+      const lfoDepthGain = ctx.createGain();
+      lfoDepthGain.gain.value = this.modulation * 36;
+      lfoSource.connect(lfoDepthGain);
+      lfoSource.start();
+
+      this.ctx = ctx;
+      this.voiceBus = voiceBus;
+      this.eqLow = eqLow;
+      this.eqMid = eqMid;
+      this.eqHigh = eqHigh;
+      this.dryGain = dryGain;
+      this.chorusWetGain = chorusWetGain;
+      this.chorusLfoSrc = chorusLfoSrc;
+      this.wetGain = wetGain;
+      this.convolver = convolver;
+      this.masterGain = masterGain;
+      this.compressor = compressor;
+      this.analyser = analyser;
+      this.lfoSource = lfoSource;
+      this.lfoDepthGain = lfoDepthGain;
+    }
+
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    return this.ctx;
+  }
+
+  public getAudioContext(): AudioContext {
+    return this.ensureContext();
+  }
+
+  public getLoadedInstrument(): LoadedInstrument | null {
+    return this.loaded;
+  }
+
+  public setLoadedInstrument(loaded: LoadedInstrument | null): void {
+    this.panic();
+    this.loaded = loaded;
+    if (loaded) {
+      this.settings = {
+        attackMs: loaded.instrument.settings.attackMs ?? 10,
+        releaseMs: loaded.instrument.settings.releaseMs ?? 280,
+        reverbMix: loaded.instrument.settings.reverbMix ?? 0.26,
+        chorusMix: loaded.instrument.settings.chorusMix ?? 0.22,
+        filterBrightness: loaded.instrument.settings.filterBrightness ?? 0.78,
+        warmEqEnabled: loaded.instrument.settings.warmEqEnabled ?? true,
+        glideMs: loaded.instrument.settings.glideMs ?? 45,
+        playMode: loaded.instrument.settings.playMode ?? 'mono',
+        octaveShift: loaded.instrument.settings.octaveShift ?? 0,
+        pitchBendRange: loaded.instrument.settings.pitchBendRange ?? 2,
+      };
+      this.applyMasterTone();
+    }
+    this.emitTelemetry();
+  }
+
+  public updateSettings(partial: Partial<InstrumentSettings>): void {
+    this.settings = { ...this.settings, ...partial };
+    if (
+      partial.reverbMix !== undefined ||
+      partial.chorusMix !== undefined ||
+      partial.warmEqEnabled !== undefined ||
+      partial.filterBrightness !== undefined
+    ) {
+      this.applyMasterTone();
+    }
+    if (partial.playMode !== undefined) {
+      this.panic();
+    }
+    this.emitTelemetry();
+  }
+
+  public getSettings(): InstrumentSettings {
+    return { ...this.settings };
+  }
+
+  public setMasterVolume(vol: number): void {
+    this.masterVolume = Math.max(0, Math.min(1.25, vol));
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.015);
+    }
+  }
+
+  private applyMasterTone(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const rMix = Math.max(0, Math.min(1, this.settings.reverbMix));
+    const cMix = Math.max(0, Math.min(1, this.settings.chorusMix));
+
+    if (this.dryGain) this.dryGain.gain.setTargetAtTime(1 - rMix * 0.35, now, 0.02);
+    if (this.wetGain) this.wetGain.gain.setTargetAtTime(rMix * 0.88, now, 0.02);
+    if (this.chorusWetGain) this.chorusWetGain.gain.setTargetAtTime(cMix * 0.42, now, 0.02);
+
+    if (this.eqLow) this.eqLow.gain.setTargetAtTime(this.settings.warmEqEnabled ? 2.0 : 0, now, 0.02);
+    if (this.eqMid) this.eqMid.gain.setTargetAtTime(this.settings.warmEqEnabled ? -1.5 : 0, now, 0.02);
+    if (this.eqHigh) this.eqHigh.gain.setTargetAtTime(this.settings.warmEqEnabled ? 2.0 : 0, now, 0.02);
+
+    // Update active filter cutoffs smoothly when brightness slider moves
+    if (this.monoVoice && !this.monoVoice.isReleasing) {
+      this.monoVoice.filter.frequency.setTargetAtTime(
+        this.computeVelocityCutoff(this.monoVoice.velocity),
+        now,
+        0.025
+      );
+    }
+    for (const v of this.polyVoices.values()) {
+      if (!v.isReleasing) {
+        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
+      }
+    }
+  }
+
+  /**
+   * Computes expressive velocity-sensitive Lowpass Filter cutoff frequency (Hz).
+   * Soft playing = warm intimate tone (~1200..2600 Hz).
+   * Strong playing = open Kronos brilliance (up to ~19,000 Hz).
+   */
+  private computeVelocityCutoff(velocity: number): number {
+    const velNorm = Math.pow(Math.max(0.05, Math.min(1, velocity / 127)), 1.55);
+    const bright = Math.max(0.1, Math.min(1, this.settings.filterBrightness));
+    const minHz = 700 + bright * 900;
+    const maxHz = 3600 + bright * 15400;
+    return minHz + (maxHz - minHz) * velNorm;
+  }
+
+  public setTashreeqCents(cents12: number[]): void {
+    this.tashreeqCents = cents12.slice(0, 12);
+    this.retuneAllActiveVoices(0.012);
+    this.emitTelemetry();
+  }
+
+  public setPitchBend(normalized: number): void {
+    this.pitchBend = Math.max(-1, Math.min(1, normalized));
+    this.retuneAllActiveVoices(0.008);
+    this.emitTelemetry();
+  }
+
+  public setModulation(normalized: number): void {
+    this.modulation = Math.max(0, Math.min(1, normalized));
+    if (this.ctx && this.lfoDepthGain) {
+      this.lfoDepthGain.gain.setTargetAtTime(this.modulation * 36, this.ctx.currentTime, 0.02);
+    }
+    if (this.modulation >= 0.45) {
+      this.applyActiveArticulationBloom();
+    }
+  }
+
+  public setSuperArticulation(enabled: boolean): void {
+    this.superArticulation = enabled;
+    if (enabled) {
+      this.applyActiveArticulationBloom();
+    }
+  }
+
+  public isSuperArticulationActive(): boolean {
+    return this.superArticulation || this.modulation >= 0.45;
+  }
+
+  private applyActiveArticulationBloom(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const activeVoices: ActiveVoice[] = [];
+    if (this.monoVoice && !this.monoVoice.isReleasing) activeVoices.push(this.monoVoice);
+    for (const v of this.polyVoices.values()) {
+      if (!v.isReleasing) activeVoices.push(v);
+    }
+    for (const v of activeVoices) {
+      // Gentle warm filter bloom + expressive singing vibrato when activated mid-note
+      const bloomCutoff = Math.min(19500, this.computeVelocityCutoff(v.velocity) * 1.18 + 380);
+      v.filter.frequency.setTargetAtTime(bloomCutoff, now, 0.045);
+      v.delayedVibratoGain.gain.cancelScheduledValues(now);
+      v.delayedVibratoGain.gain.setValueAtTime(v.delayedVibratoGain.gain.value, now);
+      v.delayedVibratoGain.gain.linearRampToValueAtTime(16, now + 0.14);
+    }
+  }
+
+  public setSustainPedal(down: boolean): void {
+    this.sustainPedal = down;
+    if (!down) {
+      const toRelease = Array.from(this.sustainedNotes);
+      this.sustainedNotes.clear();
+      for (const note of toRelease) {
+        if (this.settings.playMode === 'mono') this.noteOffMono(note);
+        else this.noteOffPoly(note);
+      }
+    }
+  }
+
+  private selectZone(
+    midiNote: number,
+    velocity: number,
+    instrumentOverride?: LoadedInstrument
+  ): ZoneMetadata | null {
+    const target = instrumentOverride || this.loaded;
+    if (!target || target.instrument.zones.length === 0) return null;
+    const zones = target.instrument.zones;
+
+    // 1. Exact key + Velocity Zone match (switches smoothly between soft/loud layers!)
+    const exactVel = zones.filter(
+      (z) =>
+        midiNote >= z.lowKey &&
+        midiNote <= z.highKey &&
+        velocity >= z.lowVel &&
+        velocity <= z.highVel &&
+        target.samples.has(z.sampleId)
+    );
+    if (exactVel.length > 0) {
+      exactVel.sort((a, b) => Math.abs(a.rootKey - midiNote) - Math.abs(b.rootKey - midiNote));
+      return exactVel[0];
+    }
+
+    // 2. Exact key match (fallback closest velocity center)
+    const exactKey = zones.filter(
+      (z) => midiNote >= z.lowKey && midiNote <= z.highKey && target.samples.has(z.sampleId)
+    );
+    if (exactKey.length > 0) {
+      exactKey.sort((a, b) => {
+        const velDistA = Math.abs((a.lowVel + a.highVel) / 2 - velocity);
+        const velDistB = Math.abs((b.lowVel + b.highVel) / 2 - velocity);
+        return velDistA - velDistB || Math.abs(a.rootKey - midiNote) - Math.abs(b.rootKey - midiNote);
+      });
+      return exactKey[0];
+    }
+
+    // 3. Nearest key zone outside mapped range
+    const valid = zones.filter((z) => target.samples.has(z.sampleId));
+    if (valid.length === 0) return null;
+    valid.sort((a, b) => {
+      const distA =
+        midiNote < a.lowKey ? a.lowKey - midiNote : midiNote > a.highKey ? midiNote - a.highKey : 0;
+      const distB =
+        midiNote < b.lowKey ? b.lowKey - midiNote : midiNote > b.highKey ? midiNote - b.highKey : 0;
+      return distA - distB || Math.abs(a.rootKey - midiNote) - Math.abs(b.rootKey - midiNote);
+    });
+    return valid[0];
+  }
+
+  private computePlaybackRate(midiNote: number, zone: ZoneMetadata): number {
+    const pc = ((midiNote % 12) + 12) % 12;
+    const tashreeq = this.tashreeqCents[pc] || 0;
+    const bendSemitones = this.pitchBend * this.settings.pitchBendRange;
+    const totalSemitones =
+      midiNote - zone.rootKey + zone.coarseTune + bendSemitones + (zone.fineTune + tashreeq) / 100;
+    return Math.max(0.0625, Math.min(16, Math.pow(2, totalSemitones / 12)));
+  }
+
+  private retuneAllActiveVoices(timeConstSec: number): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.monoVoice && !this.monoVoice.isReleasing) {
+      const targetRate = this.computePlaybackRate(this.monoVoice.midiNote, this.monoVoice.zone);
+      this.monoVoice.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
+    }
+    for (const v of this.polyVoices.values()) {
+      if (!v.isReleasing) {
+        const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
+        v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
+      }
+    }
+  }
+
+  private createVoice(
+    rawNote: number,
+    midiNote: number,
+    velocity: number,
+    zone: ZoneMetadata,
+    instrumentOverride?: LoadedInstrument,
+    options?: { skipAttackMs?: number }
+  ): ActiveVoice | null {
+    const ctx = this.ensureContext();
+    const target = instrumentOverride || this.loaded;
+    const sample = target?.samples.get(zone.sampleId);
+    if (!sample || !this.voiceBus || !this.lfoDepthGain || !this.lfoSource) return null;
+
+    const targetRate = this.computePlaybackRate(midiNote, zone);
+    const superArt = this.isSuperArticulationActive();
+    const now = ctx.currentTime;
+
+    const source = ctx.createBufferSource();
+    source.buffer = sample.buffer;
+    if (superArt) {
+      // Super Articulation micro-grace slide up from half-tone (-100¢) into true pitch
+      const slideStartRate = Math.max(0.0625, targetRate * Math.pow(2, -1 / 12));
+      source.playbackRate.setValueAtTime(slideStartRate, now);
+      source.playbackRate.exponentialRampToValueAtTime(targetRate, now + 0.068);
+    } else {
+      source.playbackRate.value = targetRate;
+    }
+
+    // Mod Wheel (CC1) vibrato routed from control-rate AudioBuffer sine loop
+    this.lfoDepthGain.connect(source.detune);
+
+    // Natural Delayed Solo Vibrato (pure AudioBuffer LFO — zero OscillatorNode!)
+    // Standard: 450ms pure steady tone -> ±11¢. Super Articulation: 160ms bloom -> ±16¢ singing vibrato.
+    const delayedVibratoGain = ctx.createGain();
+    delayedVibratoGain.gain.setValueAtTime(0, now);
+    if (superArt) {
+      delayedVibratoGain.gain.setValueAtTime(0, now + 0.16);
+      delayedVibratoGain.gain.linearRampToValueAtTime(16, now + 0.42);
+    } else {
+      delayedVibratoGain.gain.setValueAtTime(0, now + 0.45);
+      delayedVibratoGain.gain.linearRampToValueAtTime(11, now + 0.85);
+    }
+    this.lfoSource.connect(delayedVibratoGain);
+    delayedVibratoGain.connect(source.detune);
+
+    if (zone.loopEnabled && zone.loopEnd > zone.loopStart + 2 && zone.sampleRate > 0) {
+      const bufDur = sample.buffer.duration;
+      const startSec = Math.max(0, Math.min(zone.loopStart / zone.sampleRate, bufDur - 0.002));
+      const endSec = Math.max(startSec + 0.001, Math.min(zone.loopEnd / zone.sampleRate, bufDur));
+      if (endSec > startSec + 0.001) {
+        source.loop = true;
+        source.loopStart = startSec;
+        source.loopEnd = endSec;
+      }
+    }
+
+    // Dynamic Velocity-Sensitive Lowpass Filter (warm on soft hits, bright and open on strong hits)
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.Q.value = superArt ? 0.72 : 0.85;
+    const baseCutoff = this.computeVelocityCutoff(velocity);
+    const targetCutoff = superArt ? Math.min(19500, baseCutoff * 1.18 + 380) : baseCutoff;
+    const attackStartCutoff = Math.min(targetCutoff, Math.max(550, targetCutoff * (superArt ? 0.52 : 0.62)));
+    const attackSec = Math.max(0.002, this.settings.attackMs / 1000);
+    filter.frequency.setValueAtTime(attackStartCutoff, now);
+    filter.frequency.exponentialRampToValueAtTime(targetCutoff, now + Math.min(0.16, attackSec + (superArt ? 0.065 : 0.04)));
+
+    const gain = ctx.createGain();
+    const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
+    const zoneGain = Math.pow(10, (zone.gainDb || 0) / 20);
+    const targetPeak = Math.min(1.0, velScale * zoneGain * 0.94);
+
+    const skipSec = options?.skipAttackMs ? Math.max(0, options.skipAttackMs / 1000) : 0;
+    const safeOffset = skipSec > 0 ? Math.min(skipSec, Math.max(0, sample.buffer.duration - 0.015)) : 0;
+
+    if (safeOffset > 0) {
+      // Smooth short fade-in when skipping the first 35ms for seamless legato welding
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(targetPeak, now + 0.012);
+    } else {
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(targetPeak, now + attackSec);
+    }
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, zone.pan || 0));
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(panner);
+    panner.connect(this.voiceBus);
+
+    source.start(now, safeOffset);
+
+    const voice: ActiveVoice = {
+      source,
+      filter,
+      gain,
+      panner,
+      delayedVibratoGain,
+      zone,
+      midiNote,
+      rawNote,
+      velocity,
+      isReleasing: false,
+    };
+
+    source.onended = () => {
+      try {
+        this.lfoDepthGain?.disconnect(source.detune);
+        this.lfoSource?.disconnect(delayedVibratoGain);
+        delayedVibratoGain.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+        panner.disconnect();
+      } catch {
+        // already disconnected
+      }
+      if (this.monoVoice === voice) this.monoVoice = null;
+      if (this.polyVoices.get(rawNote) === voice) this.polyVoices.delete(rawNote);
+    };
+
+    return voice;
+  }
+
+  private releaseVoice(voice: ActiveVoice, fast = false): void {
+    if (!this.ctx || voice.isReleasing) return;
+    voice.isReleasing = true;
+    const now = this.ctx.currentTime;
+    const relSec = fast ? 0.025 : Math.max(0.015, this.settings.releaseMs / 1000);
+
+    try {
+      voice.gain.gain.cancelScheduledValues(now);
+      voice.gain.gain.setValueAtTime(Math.max(0.0001, voice.gain.gain.value), now);
+      voice.gain.gain.exponentialRampToValueAtTime(0.0001, now + relSec);
+      voice.source.stop(now + relSec + 0.03);
+    } catch {
+      // source already stopped
+    }
+  }
+
+  public noteOn(rawNote: number, velocity = 100): void {
+    if (!this.loaded || velocity <= 0) return;
+    this.ensureContext();
+
+    this.sustainedNotes.delete(rawNote);
+    const midiNote = Math.max(0, Math.min(127, rawNote + this.settings.octaveShift * 12));
+
+    if (this.settings.playMode === 'mono') {
+      const hadActiveLegatoNote = this.monoNoteStack.length > 0;
+      this.monoNoteStack = this.monoNoteStack.filter((item) => item.rawNote !== rawNote);
+      this.monoNoteStack.push({ rawNote, velocity });
+
+      if (this.monoVoice && !this.monoVoice.isReleasing && this.ctx) {
+        const now = this.ctx.currentTime;
+        const nextZone = this.selectZone(midiNote, velocity);
+        const zoneChanged =
+          nextZone &&
+          (nextZone.sampleId !== this.monoVoice.zone.sampleId ||
+            Math.abs(midiNote - this.monoVoice.midiNote) > 7);
+
+        if (zoneChanged && nextZone) {
+          // Crossfade into the new sample zone while skipping its first 35ms for seamless legato welding
+          this.releaseVoice(this.monoVoice, true);
+          const legatoVoice = this.createVoice(rawNote, midiNote, velocity, nextZone, undefined, {
+            skipAttackMs: 35,
+          });
+          if (legatoVoice) this.monoVoice = legatoVoice;
+          this.emitTelemetry();
+          return;
+        }
+
+        this.monoVoice.midiNote = midiNote;
+        this.monoVoice.rawNote = rawNote;
+        this.monoVoice.velocity = velocity;
+
+        // Dynamically adapt filter warmth & gain envelope to new legato key velocity
+        this.monoVoice.filter.frequency.setTargetAtTime(
+          this.computeVelocityCutoff(velocity),
+          now,
+          0.025
+        );
+        const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
+        const zoneGain = Math.pow(10, (this.monoVoice.zone.gainDb || 0) / 20);
+        this.monoVoice.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94), now, 0.02);
+
+        // Reset delayed vibrato gently on new legato note so pitch stabilizes before blooming
+        this.monoVoice.delayedVibratoGain.gain.cancelScheduledValues(now);
+        this.monoVoice.delayedVibratoGain.gain.setValueAtTime(0, now);
+        this.monoVoice.delayedVibratoGain.gain.setValueAtTime(0, now + 0.45);
+        this.monoVoice.delayedVibratoGain.gain.linearRampToValueAtTime(11, now + 0.85);
+
+        const targetRate = this.computePlaybackRate(midiNote, this.monoVoice.zone);
+        const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
+        this.monoVoice.source.playbackRate.cancelScheduledValues(now);
+        this.monoVoice.source.playbackRate.setValueAtTime(this.monoVoice.source.playbackRate.value, now);
+        if (this.settings.glideMs <= 2) {
+          this.monoVoice.source.playbackRate.setValueAtTime(targetRate, now);
+        } else {
+          this.monoVoice.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
+        }
+        this.emitTelemetry();
+        return;
+      }
+
+      const zone = this.selectZone(midiNote, velocity);
+      if (!zone) return;
+      // In Mono/Legato mode, skip the first 35ms whenever chaining legato notes
+      const voice = this.createVoice(rawNote, midiNote, velocity, zone, undefined, {
+        skipAttackMs: hadActiveLegatoNote ? 35 : 0,
+      });
+      if (voice) this.monoVoice = voice;
+      this.emitTelemetry();
+    } else {
+      const existing = this.polyVoices.get(rawNote);
+      if (existing) this.releaseVoice(existing, true);
+
+      const zone = this.selectZone(midiNote, velocity);
+      if (!zone) return;
+      const voice = this.createVoice(rawNote, midiNote, velocity, zone);
+      if (voice) this.polyVoices.set(rawNote, voice);
+      this.emitTelemetry();
+    }
+  }
+
+  public noteOff(rawNote: number): void {
+    if (this.sustainPedal) {
+      this.sustainedNotes.add(rawNote);
+      return;
+    }
+    if (this.settings.playMode === 'mono') this.noteOffMono(rawNote);
+    else this.noteOffPoly(rawNote);
+  }
+
+  private noteOffMono(rawNote: number): void {
+    this.monoNoteStack = this.monoNoteStack.filter((item) => item.rawNote !== rawNote);
+    if (this.monoNoteStack.length > 0 && this.monoVoice && !this.monoVoice.isReleasing && this.ctx) {
+      const prev = this.monoNoteStack[this.monoNoteStack.length - 1];
+      const prevMidi = Math.max(0, Math.min(127, prev.rawNote + this.settings.octaveShift * 12));
+      this.monoVoice.rawNote = prev.rawNote;
+      this.monoVoice.midiNote = prevMidi;
+      this.monoVoice.velocity = prev.velocity;
+      const targetRate = this.computePlaybackRate(prevMidi, this.monoVoice.zone);
+      const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
+      const now = this.ctx.currentTime;
+      this.monoVoice.source.playbackRate.cancelScheduledValues(now);
+      this.monoVoice.source.playbackRate.setValueAtTime(this.monoVoice.source.playbackRate.value, now);
+      if (this.settings.glideMs <= 2) {
+        this.monoVoice.source.playbackRate.setValueAtTime(targetRate, now);
+      } else {
+        this.monoVoice.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
+      }
+      this.emitTelemetry();
+      return;
+    }
+
+    if (this.monoVoice) {
+      this.releaseVoice(this.monoVoice);
+      this.monoVoice = null;
+    }
+    this.emitTelemetry();
+  }
+
+  private noteOffPoly(rawNote: number): void {
+    const voice = this.polyVoices.get(rawNote);
+    if (voice) {
+      this.releaseVoice(voice);
+      this.polyVoices.delete(rawNote);
+    }
+    this.emitTelemetry();
+  }
+
+  public auditionZone(zone: ZoneMetadata): void {
+    if (!this.loaded) return;
+    this.ensureContext();
+    const voice = this.createVoice(zone.rootKey, zone.rootKey, Math.min(115, zone.highVel || 108), zone);
+    if (!voice) return;
+    window.setTimeout(() => {
+      this.releaseVoice(voice);
+    }, 850);
+  }
+
+  public stopAudition(): void {
+    for (const id of this.auditionTimers) {
+      window.clearTimeout(id);
+    }
+    this.auditionTimers = [];
+    for (const v of this.auditionVoices) {
+      this.releaseVoice(v, true);
+    }
+    this.auditionVoices = [];
+  }
+
+  /**
+   * Plays an expressive real-PCM audition through the full Kronos DSP chain
+   * (Dynamic Lowpass Filter + 3-Band Warm EQ + Stereo Chorus + Hall Reverb).
+   */
+  public auditionInstrumentQuick(preview: LoadedInstrument, onFinished?: () => void): void {
+    this.stopAudition();
+    this.ensureContext();
+
+    const phrase: Array<[number, number]> =
+      preview.instrument.zones.length > 0
+        ? [
+            [62, 82],  // Warm soft note
+            [65, 102], // Expressive mid note
+            [69, 122], // Sparkling bright note
+          ]
+        : [[60, 104]];
+    const stepMs = 460;
+    const holdMs = 400;
+
+    phrase.forEach(([midiNote, vel], idx) => {
+      const tStart = window.setTimeout(() => {
+        const zone = this.selectZone(midiNote, vel, preview);
+        if (!zone) return;
+        const voice = this.createVoice(midiNote, midiNote, vel, zone, preview);
+        if (!voice) return;
+        this.auditionVoices.push(voice);
+
+        const tStop = window.setTimeout(() => {
+          this.releaseVoice(voice);
+          this.auditionVoices = this.auditionVoices.filter((item) => item !== voice);
+          if (idx === phrase.length - 1) onFinished?.();
+        }, holdMs);
+        this.auditionTimers.push(tStop);
+      }, idx * stepMs);
+      this.auditionTimers.push(tStart);
+    });
+  }
+
+  public panic(): void {
+    this.stopAudition();
+    this.monoNoteStack = [];
+    this.sustainedNotes.clear();
+    if (this.monoVoice) {
+      this.releaseVoice(this.monoVoice, true);
+      this.monoVoice = null;
+    }
+    for (const v of this.polyVoices.values()) {
+      this.releaseVoice(v, true);
+    }
+    this.polyVoices.clear();
+    this.emitTelemetry();
+  }
+
+  public getMeterData(): { rms: number; peak: number; peakHold: number; waveform: Float32Array } {
+    if (!this.analyser) {
+      return { rms: 0, peak: 0, peakHold: 0, waveform: this.analyserFloatBuf };
+    }
+    this.analyser.getFloatTimeDomainData(this.analyserFloatBuf);
+    let sumSq = 0;
+    let peak = 0;
+    for (let i = 0; i < this.analyserFloatBuf.length; i++) {
+      const a = Math.abs(this.analyserFloatBuf[i]);
+      sumSq += a * a;
+      if (a > peak) peak = a;
+    }
+    const rms = Math.sqrt(sumSq / this.analyserFloatBuf.length);
+    const now = performance.now();
+    if (peak > this.peakHold || now - this.peakDecayTs > 1100) {
+      this.peakHold = peak;
+      this.peakDecayTs = now;
+    } else {
+      this.peakHold = Math.max(peak, this.peakHold * 0.985);
+    }
+    return { rms, peak, peakHold: this.peakHold, waveform: this.analyserFloatBuf };
+  }
+
+  public getTelemetry(): VoiceTelemetry {
+    const active =
+      this.settings.playMode === 'mono'
+        ? this.monoVoice && !this.monoVoice.isReleasing
+          ? this.monoVoice
+          : null
+        : Array.from(this.polyVoices.values()).pop() || null;
+
+    const playingCount =
+      (this.monoVoice && !this.monoVoice.isReleasing ? 1 : 0) + this.polyVoices.size;
+
+    if (!active) {
+      return {
+        activeNote: null,
+        activeNoteName: '--',
+        frequencyHz: 0,
+        tashreeqCents: 0,
+        activeZoneName: '--',
+        activeZoneRoot: null,
+        activeZoneLoop: false,
+        activeZoneRate: null,
+        velocity: 0,
+        playingCount: 0,
+      };
+    }
+
+    const pc = ((active.midiNote % 12) + 12) % 12;
+    const tashreeq = this.tashreeqCents[pc] || 0;
+    const bendCents = this.pitchBend * this.settings.pitchBendRange * 100;
+    const freq = midiToFrequencyHz(active.midiNote, tashreeq + active.zone.fineTune + bendCents);
+
+    return {
+      activeNote: active.midiNote,
+      activeNoteName: midiToNoteName(active.midiNote),
+      frequencyHz: freq,
+      tashreeqCents: tashreeq,
+      activeZoneName: active.zone.name,
+      activeZoneRoot: active.zone.rootKey,
+      activeZoneLoop: active.zone.loopEnabled,
+      activeZoneRate: active.zone.sampleRate,
+      velocity: active.velocity,
+      playingCount,
+    };
+  }
+
+  private emitTelemetry(): void {
+    if (this.onTelemetry) {
+      this.onTelemetry(this.getTelemetry());
+    }
+  }
+
+  public dispose(): void {
+    this.panic();
+    try {
+      this.lfoSource?.stop();
+      this.chorusLfoSrc?.stop();
+    } catch {
+      // ignore
+    }
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+  }
+}
