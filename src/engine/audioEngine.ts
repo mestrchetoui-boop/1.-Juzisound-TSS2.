@@ -6,6 +6,8 @@ import type {
 } from '../types/sampler';
 import { midiToFrequencyHz, midiToNoteName } from './maqamat';
 
+const MAX_POLYPHONY = 4;
+
 interface ActiveVoice {
   source: AudioBufferSourceNode;
   filter: BiquadFilterNode;
@@ -18,58 +20,8 @@ interface ActiveVoice {
   velocity: number;
   gainScale: number;
   isReleasing: boolean;
-}
-
-/**
- * Generates a lush stereo concert hall Impulse Response AudioBuffer
- * purely via Schroeder/exponentially-decaying filtered stereo noise math.
- * ZERO OscillatorNode used anywhere in this engine.
- */
-function createHallImpulseResponse(ctx: AudioContext, durationSec = 2.8, decay = 2.65): AudioBuffer {
-  const sampleRate = ctx.sampleRate;
-  const length = Math.floor(sampleRate * durationSec);
-  const impulse = ctx.createBuffer(2, length, sampleRate);
-
-  const left = impulse.getChannelData(0);
-  const right = impulse.getChannelData(1);
-
-  const earlyTaps: [number, number, number][] = [
-    [0.011, 0.36, 0.22],
-    [0.019, 0.25, 0.34],
-    [0.029, 0.31, 0.20],
-    [0.041, 0.22, 0.30],
-    [0.056, 0.17, 0.25],
-    [0.074, 0.14, 0.19],
-    [0.095, 0.10, 0.14],
-  ];
-  for (const [sec, lGain, rGain] of earlyTaps) {
-    const idx = Math.floor(sec * sampleRate);
-    if (idx < length) {
-      left[idx] += lGain;
-      right[idx] += rGain;
-    }
-  }
-
-  let lpL = 0;
-  let lpR = 0;
-  let seed = 133791;
-  const nextRand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return (seed / 0xffffffff) * 2 - 1;
-  };
-
-  const preDelay = Math.floor(0.016 * sampleRate);
-  for (let i = preDelay; i < length; i++) {
-    const progress = (i - preDelay) / (length - preDelay);
-    const env = Math.pow(1 - progress, decay);
-    const alpha = 0.30 - progress * 0.17;
-    lpL += alpha * (nextRand() - lpL);
-    lpR += alpha * (nextRand() - lpR);
-    left[i] += lpL * env * 0.56;
-    right[i] += lpR * env * 0.56;
-  }
-
-  return impulse;
+  isDisconnected: boolean;
+  cleanupTimerId: number | null;
 }
 
 /**
@@ -96,7 +48,7 @@ function createControlSineBuffer(ctx: AudioContext, rateHz: number): AudioBuffer
  *     -> StereoPannerNode
  *     -> 3-Band Warm Kronos EQ (+2dB Low @110Hz, -1.5dB Mid @1.2kHz, +2dB High @6.2kHz)
  *     -> Stereo Chorus (Dual Modulated DelayNode L/R, zero OscillatorNode!)
- *     -> Stereo Concert Hall ConvolverNode Reverb
+ *     -> Lightweight Stereo DelayNode + Feedback Reverb (low-CPU hall echo)
  *     -> Master Gain -> Stage Limiter Compressor -> AnalyserNode VU -> Destination
  */
 export class JuzisoundAudioEngine {
@@ -109,7 +61,11 @@ export class JuzisoundAudioEngine {
   private chorusWetGain: GainNode | null = null;
   private chorusLfoSrc: AudioBufferSourceNode | null = null;
   private wetGain: GainNode | null = null;
-  private convolver: ConvolverNode | null = null;
+  private reverbSend: GainNode | null = null;
+  private reverbDelayL: DelayNode | null = null;
+  private reverbDelayR: DelayNode | null = null;
+  private reverbFeedbackL: GainNode | null = null;
+  private reverbFeedbackR: GainNode | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
@@ -148,10 +104,11 @@ export class JuzisoundAudioEngine {
   private layerPolyVoices: Map<number, ActiveVoice> = new Map();
   private sustainedNotes: Set<number> = new Set();
 
+  private activeVoicesList: ActiveVoice[] = [];
   private auditionTimers: number[] = [];
   private auditionVoices: ActiveVoice[] = [];
 
-  private analyserFloatBuf = new Float32Array(2048);
+  private analyserFloatBuf = new Float32Array(512);
   private peakHold = 0;
   private peakDecayTs = 0;
 
@@ -170,7 +127,7 @@ export class JuzisoundAudioEngine {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ latencyHint: 'interactive' });
+      const ctx = new AudioCtx({ latencyHint: 'playback' });
 
       const voiceBus = ctx.createGain();
       voiceBus.gain.value = 1.0;
@@ -233,20 +190,61 @@ export class JuzisoundAudioEngine {
       chorusPanL.connect(chorusWetGain);
       chorusPanR.connect(chorusWetGain);
 
-      // Stereo Hall Reverb (ConvolverNode)
-      const convolver = ctx.createConvolver();
-      convolver.buffer = createHallImpulseResponse(ctx, 2.8, 2.65);
+      // Lightweight Stereo Feedback Delay Reverb (replaces heavy ConvolverNode)
+      const reverbSend = ctx.createGain();
+      reverbSend.gain.value = 1.0;
+
+      const reverbDelayL = ctx.createDelay(0.5);
+      reverbDelayL.delayTime.value = 0.067;
+      const reverbDelayR = ctx.createDelay(0.5);
+      reverbDelayR.delayTime.value = 0.103;
+
+      const reverbDampL = ctx.createBiquadFilter();
+      reverbDampL.type = 'lowpass';
+      reverbDampL.frequency.value = 2800;
+      reverbDampL.Q.value = 0.5;
+
+      const reverbDampR = ctx.createBiquadFilter();
+      reverbDampR.type = 'lowpass';
+      reverbDampR.frequency.value = 2400;
+      reverbDampR.Q.value = 0.5;
+
+      const initialFb = Math.min(0.68, 0.34 + this.settings.reverbMix * 0.32);
+      const reverbFeedbackL = ctx.createGain();
+      reverbFeedbackL.gain.value = initialFb;
+      const reverbFeedbackR = ctx.createGain();
+      reverbFeedbackR.gain.value = initialFb;
+
+      const reverbPanL = ctx.createStereoPanner();
+      reverbPanL.pan.value = -0.58;
+      const reverbPanR = ctx.createStereoPanner();
+      reverbPanR.pan.value = 0.58;
 
       const dryGain = ctx.createGain();
       dryGain.gain.value = 1 - this.settings.reverbMix * 0.35;
 
       const wetGain = ctx.createGain();
-      wetGain.gain.value = this.settings.reverbMix * 0.88;
+      wetGain.gain.value = this.settings.reverbMix * 0.65;
 
       eqHigh.connect(dryGain);
-      eqHigh.connect(convolver);
-      chorusWetGain.connect(convolver); // Subtle chorus-fed hall tail adds huge Kronos depth!
-      convolver.connect(wetGain);
+      eqHigh.connect(reverbSend);
+      chorusWetGain.connect(reverbSend);
+
+      reverbSend.connect(reverbDelayL);
+      reverbSend.connect(reverbDelayR);
+
+      reverbDelayL.connect(reverbDampL);
+      reverbDampL.connect(reverbFeedbackL);
+      reverbFeedbackL.connect(reverbDelayR);
+
+      reverbDelayR.connect(reverbDampR);
+      reverbDampR.connect(reverbFeedbackR);
+      reverbFeedbackR.connect(reverbDelayL);
+
+      reverbDampL.connect(reverbPanL);
+      reverbDampR.connect(reverbPanR);
+      reverbPanL.connect(wetGain);
+      reverbPanR.connect(wetGain);
 
       const masterGain = ctx.createGain();
       masterGain.gain.value = this.masterVolume;
@@ -264,7 +262,7 @@ export class JuzisoundAudioEngine {
       compressor.release.value = 0.09;
 
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 2048;
+      analyser.fftSize = 512;
       analyser.smoothingTimeConstant = 0.72;
 
       masterGain.connect(compressor);
@@ -290,7 +288,11 @@ export class JuzisoundAudioEngine {
       this.chorusWetGain = chorusWetGain;
       this.chorusLfoSrc = chorusLfoSrc;
       this.wetGain = wetGain;
-      this.convolver = convolver;
+      this.reverbSend = reverbSend;
+      this.reverbDelayL = reverbDelayL;
+      this.reverbDelayR = reverbDelayR;
+      this.reverbFeedbackL = reverbFeedbackL;
+      this.reverbFeedbackR = reverbFeedbackR;
       this.masterGain = masterGain;
       this.compressor = compressor;
       this.analyser = analyser;
@@ -406,7 +408,10 @@ export class JuzisoundAudioEngine {
     const cMix = Math.max(0, Math.min(1, this.settings.chorusMix));
 
     if (this.dryGain) this.dryGain.gain.setTargetAtTime(1 - rMix * 0.35, now, 0.02);
-    if (this.wetGain) this.wetGain.gain.setTargetAtTime(rMix * 0.88, now, 0.02);
+    if (this.wetGain) this.wetGain.gain.setTargetAtTime(rMix * 0.65, now, 0.02);
+    const fbGain = Math.min(0.68, 0.34 + rMix * 0.32);
+    if (this.reverbFeedbackL) this.reverbFeedbackL.gain.setTargetAtTime(fbGain, now, 0.02);
+    if (this.reverbFeedbackR) this.reverbFeedbackR.gain.setTargetAtTime(fbGain, now, 0.02);
     if (this.chorusWetGain) this.chorusWetGain.gain.setTargetAtTime(cMix * 0.42, now, 0.02);
 
     if (this.eqLow) this.eqLow.gain.setTargetAtTime(this.settings.warmEqEnabled ? 2.0 : 0, now, 0.02);
@@ -616,6 +621,13 @@ export class JuzisoundAudioEngine {
     const sample = target?.samples.get(zone.sampleId);
     if (!sample || !this.voiceBus || !this.lfoDepthGain || !this.lfoSource) return null;
 
+    // Enforce strict Max Polyphony = 4 to prevent crackling on weak Android CPUs
+    while (this.activeVoicesList.length >= MAX_POLYPHONY) {
+      const releasingIdx = this.activeVoicesList.findIndex((v) => v.isReleasing);
+      const victim = releasingIdx >= 0 ? this.activeVoicesList[releasingIdx] : this.activeVoicesList[0];
+      this.forceStopVoice(victim);
+    }
+
     const targetRate = this.computePlaybackRate(midiNote, zone);
     const superArt = this.isSuperArticulationActive();
     const now = ctx.currentTime;
@@ -710,30 +722,72 @@ export class JuzisoundAudioEngine {
       velocity,
       gainScale,
       isReleasing: false,
+      isDisconnected: false,
+      cleanupTimerId: null,
     };
 
+    this.activeVoicesList.push(voice);
+
     source.onended = () => {
-      try {
-        this.lfoDepthGain?.disconnect(source.detune);
-        this.lfoSource?.disconnect(delayedVibratoGain);
-        delayedVibratoGain.disconnect();
-        filter.disconnect();
-        gain.disconnect();
-        panner.disconnect();
-      } catch {
-        // already disconnected
-      }
-      if (this.monoVoice === voice) this.monoVoice = null;
-      if (this.layerMonoVoice === voice) this.layerMonoVoice = null;
-      if (this.polyVoices.get(rawNote) === voice) this.polyVoices.delete(rawNote);
-      if (this.layerPolyVoices.get(rawNote) === voice) this.layerPolyVoices.delete(rawNote);
+      this.disconnectVoice(voice);
     };
 
     return voice;
   }
 
+  private disconnectVoice(voice: ActiveVoice): void {
+    if (voice.isDisconnected) return;
+    voice.isDisconnected = true;
+    if (voice.cleanupTimerId !== null) {
+      window.clearTimeout(voice.cleanupTimerId);
+      voice.cleanupTimerId = null;
+    }
+    try {
+      voice.source.onended = null;
+      this.lfoDepthGain?.disconnect(voice.source.detune);
+      this.lfoSource?.disconnect(voice.delayedVibratoGain);
+    } catch {
+      // already disconnected
+    }
+    try {
+      voice.source.disconnect();
+    } catch {
+      // already disconnected
+    }
+    try {
+      voice.delayedVibratoGain.disconnect();
+      voice.filter.disconnect();
+      voice.gain.disconnect();
+      voice.panner.disconnect();
+    } catch {
+      // already disconnected
+    }
+    this.activeVoicesList = this.activeVoicesList.filter((v) => v !== voice);
+    if (this.monoVoice === voice) this.monoVoice = null;
+    if (this.layerMonoVoice === voice) this.layerMonoVoice = null;
+    if (this.polyVoices.get(voice.rawNote) === voice) this.polyVoices.delete(voice.rawNote);
+    if (this.layerPolyVoices.get(voice.rawNote) === voice) this.layerPolyVoices.delete(voice.rawNote);
+    this.auditionVoices = this.auditionVoices.filter((v) => v !== voice);
+  }
+
+  private forceStopVoice(voice: ActiveVoice): void {
+    if (voice.isDisconnected) return;
+    voice.isReleasing = true;
+    try {
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        voice.gain.gain.cancelScheduledValues(now);
+        voice.gain.gain.setValueAtTime(0, now);
+      }
+      voice.source.stop();
+    } catch {
+      // source already stopped
+    }
+    this.disconnectVoice(voice);
+  }
+
   private releaseVoice(voice: ActiveVoice, fast = false): void {
-    if (!this.ctx || voice.isReleasing) return;
+    if (!this.ctx || voice.isReleasing || voice.isDisconnected) return;
     voice.isReleasing = true;
     const now = this.ctx.currentTime;
     const relSec = fast ? 0.025 : Math.max(0.015, this.settings.releaseMs / 1000);
@@ -744,8 +798,14 @@ export class JuzisoundAudioEngine {
       voice.gain.gain.exponentialRampToValueAtTime(0.0001, now + relSec);
       voice.source.stop(now + relSec + 0.03);
     } catch {
-      // source already stopped
+      this.disconnectVoice(voice);
+      return;
     }
+
+    // Safety fallback disconnect in case Android WebView drops onended
+    voice.cleanupTimerId = window.setTimeout(() => {
+      this.disconnectVoice(voice);
+    }, Math.ceil((relSec + 0.08) * 1000));
   }
 
   private glideMonoVoice(
@@ -1042,7 +1102,7 @@ export class JuzisoundAudioEngine {
       this.peakHold = peak;
       this.peakDecayTs = now;
     } else {
-      this.peakHold = Math.max(peak, this.peakHold * 0.985);
+      this.peakHold = Math.max(peak, this.peakHold * 0.94);
     }
     return { rms, peak, peakHold: this.peakHold, waveform: this.analyserFloatBuf };
   }
@@ -1103,9 +1163,17 @@ export class JuzisoundAudioEngine {
 
   public dispose(): void {
     this.panic();
+    for (const v of [...this.activeVoicesList]) {
+      this.forceStopVoice(v);
+    }
     try {
       this.lfoSource?.stop();
       this.chorusLfoSrc?.stop();
+      this.reverbSend?.disconnect();
+      this.reverbDelayL?.disconnect();
+      this.reverbDelayR?.disconnect();
+      this.reverbFeedbackL?.disconnect();
+      this.reverbFeedbackR?.disconnect();
     } catch {
       // ignore
     }

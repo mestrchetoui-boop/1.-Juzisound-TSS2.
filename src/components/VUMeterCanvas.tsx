@@ -8,7 +8,7 @@ interface VUMeterCanvasProps {
 
 /**
  * Real-time AnalyserNode VU Meter + Peak Hold + Waveform Oscilloscope
- * rendered on Canvas at 60fps in royal gold & obsidian.
+ * rendered on Canvas at 15fps in royal gold & obsidian to save CPU.
  */
 export const VUMeterCanvas: React.FC<VUMeterCanvasProps> = ({ engine, compact = false }) => {
   const waveRef = useRef<HTMLCanvasElement | null>(null);
@@ -16,9 +16,15 @@ export const VUMeterCanvas: React.FC<VUMeterCanvasProps> = ({ engine, compact = 
   const dbTextRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
+    const FRAME_INTERVAL_MS = 1000 / 15;
     let rafId = 0;
+    let lastFrameTime = 0;
 
-    const render = () => {
+    const render = (now: number) => {
+      rafId = requestAnimationFrame(render);
+      if (now - lastFrameTime < FRAME_INTERVAL_MS) return;
+      lastFrameTime = now - ((now - lastFrameTime) % FRAME_INTERVAL_MS);
+
       const { rms, peak, peakHold, waveform } = engine.getMeterData();
       const db = peak > 0.0001 ? Math.max(-60, 20 * Math.log10(peak)) : -60;
       const rmsNorm = Math.min(1, Math.sqrt(rms * 2.2));
@@ -91,8 +97,6 @@ export const VUMeterCanvas: React.FC<VUMeterCanvasProps> = ({ engine, compact = 
           }
         }
       }
-
-      rafId = requestAnimationFrame(render);
     };
 
     rafId = requestAnimationFrame(render);
