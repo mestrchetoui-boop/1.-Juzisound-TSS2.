@@ -1,17 +1,212 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#F6DC88"/>
-      <stop offset="45%" stop-color="#D4AF37"/>
-      <stop offset="100%" stop-color="#8A6B1C"/>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1E2028"/>
+      <stop offset="48%" stop-color="#0E0F14"/>
+      <stop offset="100%" stop-color="#050507"/>
     </linearGradient>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#17161B"/>
-      <stop offset="100%" stop-color="#070709"/>
+    <linearGradient id="chromeFrame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E5E9F0"/>
+      <stop offset="28%" stop-color="#8C93A0"/>
+      <stop offset="55%" stop-color="#CFD5DF"/>
+      <stop offset="82%" stop-color="#4B505C"/>
+      <stop offset="100%" stop-color="#B0B6C2"/>
     </linearGradient>
+    <linearGradient id="goldFrame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FCE89D"/>
+      <stop offset="30%" stop-color="#D4AF37"/>
+      <stop offset="68%" stop-color="#9A7218"/>
+      <stop offset="100%" stop-color="#F2D16B"/>
+    </linearGradient>
+    <linearGradient id="lcdGlass" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#191D28"/>
+      <stop offset="100%" stop-color="#080A0E"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="52%" stop-color="#000000" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.32"/>
+    </linearGradient>
+    <linearGradient id="tileRed" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FF5A4E"/>
+      <stop offset="100%" stop-color="#A81313"/>
+    </linearGradient>
+    <linearGradient id="tileOrange" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFA53B"/>
+      <stop offset="100%" stop-color="#B54405"/>
+    </linearGradient>
+    <linearGradient id="tileYellow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFE45E"/>
+      <stop offset="100%" stop-color="#B88200"/>
+    </linearGradient>
+    <linearGradient id="tileGreen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#53E36C"/>
+      <stop offset="100%" stop-color="#0F6B2B"/>
+    </linearGradient>
+    <linearGradient id="tileCyan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#48D4FF"/>
+      <stop offset="100%" stop-color="#005F94"/>
+    </linearGradient>
+    <linearGradient id="tileBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5590FF"/>
+      <stop offset="100%" stop-color="#11369E"/>
+    </linearGradient>
+    <linearGradient id="tilePurple" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B86BFF"/>
+      <stop offset="100%" stop-color="#4E1694"/>
+    </linearGradient>
+    <linearGradient id="tileMagenta" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FF5ED2"/>
+      <stop offset="100%" stop-color="#8C1369"/>
+    </linearGradient>
+    <radialGradient id="knobTop" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#F1F5F9"/>
+      <stop offset="45%" stop-color="#6B7280"/>
+      <stop offset="100%" stop-color="#181920"/>
+    </radialGradient>
+    <linearGradient id="ivoryKey" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#E8E4DA"/>
+      <stop offset="12%" stop-color="#FFFFFF"/>
+      <stop offset="86%" stop-color="#ECE7DC"/>
+      <stop offset="100%" stop-color="#BFB8A8"/>
+    </linearGradient>
+    <linearGradient id="sharpKey" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3C404D"/>
+      <stop offset="15%" stop-color="#111318"/>
+      <stop offset="85%" stop-color="#050608"/>
+      <stop offset="100%" stop-color="#22252E"/>
+    </linearGradient>
+    <clipPath id="screenClip">
+      <rect x="116" y="128" width="792" height="398" rx="34"/>
+    </clipPath>
+    <clipPath id="keysClip">
+      <rect x="112" y="692" width="800" height="218" rx="22"/>
+    </clipPath>
   </defs>
-  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
-  <rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="url(#gold)" stroke-width="6" opacity="0.65"/>
-  <path d="M116 256 h36 l24 -68 l34 136 l38 -176 l38 208 l34 -120 l22 20 h54" fill="none" stroke="url(#gold)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-  <text x="256" y="408" text-anchor="middle" fill="#D4AF37" font-family="sans-serif" font-weight="700" font-size="48" letter-spacing="8">TSS-2</text>
+
+  <!-- Full-bleed royal obsidian background -->
+  <rect width="1024" height="1024" fill="url(#bgGrad)"/>
+
+  <!-- Metallic Chrome Outer Bezel & Gold Inner Accent -->
+  <rect x="44" y="44" width="936" height="936" rx="146" fill="none" stroke="url(#chromeFrame)" stroke-width="18"/>
+  <rect x="68" y="68" width="888" height="888" rx="124" fill="none" stroke="url(#goldFrame)" stroke-width="7"/>
+
+  <!-- Top Kronos Screen Chrome Housing -->
+  <rect x="102" y="114" width="820" height="426" rx="44" fill="#050608" stroke="url(#chromeFrame)" stroke-width="8"/>
+  <rect x="112" y="124" width="800" height="406" rx="37" fill="url(#lcdGlass)" stroke="url(#goldFrame)" stroke-width="3"/>
+
+  <!-- LCD Contents -->
+  <g clip-path="url(#screenClip)">
+    <!-- LCD Top Status Strip -->
+    <rect x="116" y="128" width="792" height="72" fill="#0C0E14"/>
+    <line x1="116" y1="200" x2="908" y2="200" stroke="#D4AF37" stroke-opacity="0.55" stroke-width="3"/>
+
+    <!-- Bank Badge -->
+    <rect x="148" y="146" width="124" height="36" rx="8" fill="#1F1808" stroke="#D4AF37" stroke-width="2.5"/>
+    <text x="210" y="172" text-anchor="middle" fill="#FDE68A" font-family="monospace" font-weight="800" font-size="22">U-A 000</text>
+
+    <!-- Glowing Waveform Emblem -->
+    <path d="M322 164 h24 l14 -18 l18 36 l20 -44 l20 48 l18 -30 l12 8 h24" fill="none" stroke="url(#goldFrame)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- VU Meter Segments -->
+    <g transform="translate(612, 152)">
+      <rect x="0" y="0" width="18" height="24" rx="3" fill="#34D399"/>
+      <rect x="24" y="0" width="18" height="24" rx="3" fill="#34D399"/>
+      <rect x="48" y="0" width="18" height="24" rx="3" fill="#34D399"/>
+      <rect x="72" y="0" width="18" height="24" rx="3" fill="#34D399"/>
+      <rect x="96" y="0" width="18" height="24" rx="3" fill="#34D399"/>
+      <rect x="120" y="0" width="18" height="24" rx="3" fill="#F5C443"/>
+      <rect x="144" y="0" width="18" height="24" rx="3" fill="#F5C443"/>
+      <rect x="168" y="0" width="18" height="24" rx="3" fill="#F5C443"/>
+      <rect x="192" y="0" width="18" height="24" rx="3" fill="#EF4444"/>
+      <rect x="216" y="0" width="18" height="24" rx="3" fill="#232630"/>
+      <rect x="240" y="0" width="18" height="24" rx="3" fill="#232630"/>
+    </g>
+
+    <!-- 4x2 Vibrant Glossy Set List Pads -->
+    <g>
+      <!-- Row 1 -->
+      <rect x="144" y="228" width="170" height="122" rx="18" fill="url(#tileRed)" stroke="#FFD0C7" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="144" y="228" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <rect x="332" y="228" width="170" height="122" rx="18" fill="url(#tileOrange)" stroke="#FFE0B2" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="332" y="228" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <rect x="520" y="228" width="170" height="122" rx="18" fill="url(#tileYellow)" stroke="#FFF6B8" stroke-opacity="0.6" stroke-width="2.5"/>
+      <rect x="520" y="228" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <rect x="708" y="228" width="170" height="122" rx="18" fill="url(#tileGreen)" stroke="#BDF8C8" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="708" y="228" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <!-- Row 2 -->
+      <rect x="144" y="370" width="170" height="122" rx="18" fill="url(#tileCyan)" stroke="#BCEEFF" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="144" y="370" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <rect x="332" y="370" width="170" height="122" rx="18" fill="url(#tileBlue)" stroke="#BDD3FF" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="332" y="370" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <rect x="520" y="370" width="170" height="122" rx="18" fill="url(#tilePurple)" stroke="#E3C4FF" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="520" y="370" width="170" height="122" rx="18" fill="url(#gloss)"/>
+
+      <rect x="708" y="370" width="170" height="122" rx="18" fill="url(#tileMagenta)" stroke="#FFC0EE" stroke-opacity="0.55" stroke-width="2.5"/>
+      <rect x="708" y="370" width="170" height="122" rx="18" fill="url(#gloss)"/>
+    </g>
+  </g>
+
+  <!-- Tactile Control Strip: Illuminated Buttons + Metallic Knobs -->
+  <rect x="108" y="566" width="808" height="100" rx="26" fill="#0B0C10" stroke="#3B3E4A" stroke-width="4"/>
+
+  <!-- Left Glowing Mode LED Buttons -->
+  <rect x="144" y="596" width="58" height="38" rx="9" fill="#1F1909" stroke="url(#goldFrame)" stroke-width="3"/>
+  <rect x="160" y="610" width="26" height="10" rx="4" fill="#FDE68A"/>
+  <rect x="220" y="596" width="58" height="38" rx="9" fill="#0A1E18" stroke="#34D399" stroke-width="3"/>
+  <rect x="236" y="610" width="26" height="10" rx="4" fill="#6EE7B7"/>
+  <rect x="296" y="596" width="58" height="38" rx="9" fill="#230E0E" stroke="#F87171" stroke-width="3"/>
+  <rect x="312" y="610" width="26" height="10" rx="4" fill="#FCA5A5"/>
+
+  <!-- 4 Brushed Metallic Synth Knobs -->
+  <g transform="translate(454, 616)">
+    <circle r="34" fill="none" stroke="url(#goldFrame)" stroke-width="4.5"/>
+    <circle r="28" fill="url(#knobTop)"/>
+    <line x1="0" y1="-22" x2="10" y2="-10" stroke="#FDE68A" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(570, 616)">
+    <circle r="34" fill="none" stroke="url(#chromeFrame)" stroke-width="4.5"/>
+    <circle r="28" fill="url(#knobTop)"/>
+    <line x1="0" y1="-22" x2="-10" y2="-12" stroke="#FDE68A" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(686, 616)">
+    <circle r="34" fill="none" stroke="url(#goldFrame)" stroke-width="4.5"/>
+    <circle r="28" fill="url(#knobTop)"/>
+    <line x1="0" y1="-22" x2="0" y2="-8" stroke="#FDE68A" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(802, 616)">
+    <circle r="34" fill="none" stroke="url(#chromeFrame)" stroke-width="4.5"/>
+    <circle r="28" fill="url(#knobTop)"/>
+    <line x1="0" y1="-22" x2="12" y2="-14" stroke="#FDE68A" stroke-width="5" stroke-linecap="round"/>
+  </g>
+
+  <!-- Piano Keybed Housing -->
+  <rect x="104" y="684" width="816" height="234" rx="28" fill="#060608" stroke="url(#chromeFrame)" stroke-width="6"/>
+  <g clip-path="url(#keysClip)">
+    <!-- 7 White Keys + 1 Octave C -->
+    <rect x="112" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="212" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="312" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="412" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="512" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="612" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="712" y="692" width="97" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+    <rect x="812" y="692" width="100" height="218" fill="url(#ivoryKey)" stroke="#17171D" stroke-width="3"/>
+
+    <!-- 5 Glossy Black Sharp Keys -->
+    <rect x="176" y="692" width="62" height="132" rx="8" fill="url(#sharpKey)" stroke="#474C59" stroke-width="2"/>
+    <rect x="282" y="692" width="62" height="132" rx="8" fill="url(#sharpKey)" stroke="#474C59" stroke-width="2"/>
+    <rect x="476" y="692" width="62" height="132" rx="8" fill="url(#sharpKey)" stroke="#474C59" stroke-width="2"/>
+    <rect x="578" y="692" width="62" height="132" rx="8" fill="url(#sharpKey)" stroke="#474C59" stroke-width="2"/>
+    <rect x="680" y="692" width="62" height="132" rx="8" fill="url(#sharpKey)" stroke="#474C59" stroke-width="2"/>
+  </g>
+  <!-- Gold Accent Bar Below Keys -->
+  <rect x="162" y="928" width="700" height="8" rx="4" fill="url(#goldFrame)"/>
 </svg>

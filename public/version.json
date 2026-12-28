@@ -1,6 +1,6 @@
 {
   "version": "1.0.1",
-  "notes": "تحديث الواجهة وإضافة المربعات الـ 16 الملونة",
-  "notesEn": "Redesigned interface with 16 vibrant color-coded live tiles",
-  "downloadUrl": "https://gumroad.com"
+  "notes": "تحسين محرك الصوت لمنع التقطيع على الأندرويد + دعم اختيار عدة ملفات ومجلد عينات KMP/KSF + أيقونة التطبيق الرسمية.",
+  "notesEn": "Optimized audio engine for low-end Android + multi-file & folder KMP/KSF import + official Kronos app icon.",
+  "downloadUrl": "https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest"
 }

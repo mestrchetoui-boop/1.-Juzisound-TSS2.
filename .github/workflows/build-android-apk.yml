@@ -65,6 +65,33 @@ jobs:
             sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" "$GRADLE_FILE"
           fi
 
+      - name: Generate Android launcher icons from public/app-icon.png
+        run: |
+          if [ -f "public/app-icon.png" ]; then
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+            fi
+            RES="android/app/src/main/res"
+            mkdir -p "$RES/values"
+            cat > "$RES/values/ic_launcher_background.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#08080A</color>
+          </resources>
+          EOF
+            for pair in "mdpi:48:108" "hdpi:72:162" "xhdpi:96:216" "xxhdpi:144:324" "xxxhdpi:192:432"; do
+              IFS=":" read -r DENSITY SIZE FG_SIZE <<< "$pair"
+              DIR="$RES/mipmap-$DENSITY"
+              mkdir -p "$DIR"
+              convert "public/app-icon.png" -resize "${SIZE}x${SIZE}!" -background "#08080A" -alpha remove -alpha off "PNG24:$DIR/ic_launcher.png"
+              convert "public/app-icon.png" -resize "${SIZE}x${SIZE}!" -background "#08080A" -alpha remove -alpha off \
+                \( +clone -alpha transparent -draw "circle $((SIZE/2)),$((SIZE/2)) $((SIZE/2)),0" \) \
+                -compose DstIn -composite "$DIR/ic_launcher_round.png"
+              INNER=$((FG_SIZE * 72 / 100))
+              convert "public/app-icon.png" -resize "${INNER}x${INNER}!" -background none -gravity center -extent "${FG_SIZE}x${FG_SIZE}" "PNG32:$DIR/ic_launcher_foreground.png"
+            done
+          fi
+
       - name: Restore or create persistent Android update keystore
         uses: actions/cache@v4
         with:

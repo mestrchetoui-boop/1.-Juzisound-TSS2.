@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   FolderOpen,
@@ -75,6 +75,21 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   const { t, isRtl } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const fileEl = fileInputRef.current;
+    if (fileEl) {
+      fileEl.setAttribute('multiple', '');
+      fileEl.setAttribute('accept', '*/*');
+    }
+    const folderEl = folderInputRef.current;
+    if (folderEl) {
+      folderEl.setAttribute('multiple', '');
+      folderEl.setAttribute('webkitdirectory', '');
+      folderEl.setAttribute('directory', '');
+      folderEl.setAttribute('accept', '*/*');
+    }
+  }, []);
 
   const [sourceLabel, setSourceLabel] = useState<string | null>(null);
   const [sourceSize, setSourceSize] = useState<number>(0);
@@ -368,6 +383,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         ref={fileInputRef}
         type="file"
         multiple
+        accept="*/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files) void handleFiles(e.target.files);
@@ -378,7 +394,9 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         ref={folderInputRef}
         type="file"
         multiple
+        accept="*/*"
         webkitdirectory=""
+        {...({ directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
         className="hidden"
         onChange={(e) => {
           if (e.target.files) void handleFiles(e.target.files);

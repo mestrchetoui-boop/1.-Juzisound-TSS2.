@@ -5,6 +5,7 @@ import {
   Download,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   Keyboard,
   Layers,
   Library,
@@ -16,6 +17,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   SlidersHorizontal,
   Sparkles,
@@ -74,12 +76,12 @@ import { useI18n } from './i18n/translations';
 type WorkspaceView = 'live' | 'fx' | 'browser' | 'library';
 
 const APP_VERSION = '1.0.0';
-// Replace YOUR_USERNAME/juzisound-tss2 with your GitHub repository path after exporting.
 const UPDATE_VERSION_URL =
-  'https://raw.githubusercontent.com/YOUR_USERNAME/juzisound-tss2/main/public/version.json';
+  'https://raw.githubusercontent.com/mestrchetoui-boop/1.-Juzisound-TSS2./main/public/version.json';
 
 const PREF_SHOW_SCALE_KEY = 'juzisound_show_scale';
 const PREF_SHOW_KEYS_KEY = 'juzisound_show_keys';
+const PREF_APP_ICON_KEY = 'juzisound_app_icon';
 
 interface RemoteVersionInfo {
   version: string;
@@ -173,6 +175,15 @@ export default function App() {
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [customAppIcon, setCustomAppIcon] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem(PREF_APP_ICON_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [customAppIconFull, setCustomAppIconFull] = useState<string | null>(null);
+  const appIconInputRef = useRef<HTMLInputElement | null>(null);
 
   const enterImmersiveFullscreen = useCallback(async () => {
     try {
@@ -623,33 +634,37 @@ export default function App() {
     }
   };
 
-  const handleCheckForUpdates = async () => {
+  const handleCheckForUpdates = useCallback(async (silent = false) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      showToast(t.updateOfflineMsg, 'err');
+      if (!silent) showToast(t.updateOfflineMsg, 'err');
       return;
     }
-    setUpdateBusy(true);
+    if (!silent) setUpdateBusy(true);
     try {
       let data: RemoteVersionInfo | null = null;
-      // 1. Try real GitHub raw version.json manifest
+      // 1. Fetch real GitHub raw version.json manifest
       try {
         const res = await fetch(UPDATE_VERSION_URL, { cache: 'no-store' });
         if (res.ok) {
           data = (await res.json()) as RemoteVersionInfo;
         }
       } catch {
-        // Fallback handled below
+        // Fallback handled only on manual check below
       }
-      // 2. Fallback to same-origin ./version.json if placeholder repo slug isn't configured yet
-      if (!data) {
-        const localRes = await fetch('./version.json', { cache: 'no-store' });
-        if (localRes.ok) {
-          data = (await localRes.json()) as RemoteVersionInfo;
+      // 2. Fallback to same-origin ./version.json only when manually triggered
+      if (!data && !silent) {
+        try {
+          const localRes = await fetch('./version.json', { cache: 'no-store' });
+          if (localRes.ok) {
+            data = (await localRes.json()) as RemoteVersionInfo;
+          }
+        } catch {
+          // ignore
         }
       }
 
       if (!data || !data.version) {
-        showToast(t.updateCheckErr, 'err');
+        if (!silent) showToast(t.updateCheckErr, 'err');
         return;
       }
 
@@ -658,16 +673,122 @@ export default function App() {
           version: data.version,
           notes: data.notes,
           notesEn: data.notesEn,
-          downloadUrl: data.downloadUrl || 'https://gumroad.com',
+          downloadUrl: data.downloadUrl || 'https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest',
         });
-      } else {
+      } else if (!silent) {
         showToast(t.updateLatestToast);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t.updateCheckErr, 'err');
+      if (!silent) {
+        showToast(err instanceof Error ? err.message : t.updateCheckErr, 'err');
+      }
     } finally {
-      setUpdateBusy(false);
+      if (!silent) setUpdateBusy(false);
     }
+  }, [showToast, t]);
+
+  // Automatic silent OTA check when the app opens with internet access
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void handleCheckForUpdates(true);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+    // Run once on mount only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleAppIconFileChange = (file: File | null) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : null;
+      if (!dataUrl) {
+        showToast(t.toastIconFailed, 'err');
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const renderSquare = (size: number): string => {
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx2d = canvas.getContext('2d');
+          if (!ctx2d) return dataUrl;
+          ctx2d.fillStyle = '#08080A';
+          ctx2d.fillRect(0, 0, size, size);
+          const scale = Math.max(size / img.width, size / img.height);
+          const drawW = img.width * scale;
+          const drawH = img.height * scale;
+          ctx2d.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
+          return canvas.toDataURL('image/png');
+        };
+        try {
+          const full1024 = renderSquare(1024);
+          const thumb256 = renderSquare(256);
+          window.localStorage.setItem(PREF_APP_ICON_KEY, thumb256);
+          setCustomAppIcon(thumb256);
+          setCustomAppIconFull(full1024);
+          showToast(t.toastIconSaved);
+        } catch {
+          showToast(t.toastIconFailed, 'err');
+        }
+      };
+      img.onerror = () => showToast(t.toastIconFailed, 'err');
+      img.src = dataUrl;
+    };
+    reader.onerror = () => showToast(t.toastIconFailed, 'err');
+    reader.readAsDataURL(file);
+  };
+
+  const handleDownloadAppIcon = () => {
+    const triggerDownload = (href: string) => {
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = 'app-icon.png';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      showToast(t.toastIconDownloaded);
+    };
+
+    if (customAppIconFull) {
+      triggerDownload(customAppIconFull);
+      return;
+    }
+
+    const src = customAppIcon || './app-icon.png';
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 1024;
+      const ctx2d = canvas.getContext('2d');
+      if (!ctx2d) {
+        triggerDownload(src);
+        return;
+      }
+      ctx2d.fillStyle = '#08080A';
+      ctx2d.fillRect(0, 0, 1024, 1024);
+      const scale = Math.max(1024 / img.width, 1024 / img.height);
+      const drawW = img.width * scale;
+      const drawH = img.height * scale;
+      ctx2d.drawImage(img, (1024 - drawW) / 2, (1024 - drawH) / 2, drawW, drawH);
+      triggerDownload(canvas.toDataURL('image/png'));
+    };
+    img.onerror = () => triggerDownload('./app-icon.png');
+    img.src = src;
+  };
+
+  const handleResetAppIcon = () => {
+    try {
+      window.localStorage.removeItem(PREF_APP_ICON_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    setCustomAppIcon(null);
+    setCustomAppIconFull(null);
+    showToast(t.toastIconReset);
   };
 
   const handleToggleTashreeq = (pc: number) => {
@@ -905,6 +1026,11 @@ export default function App() {
                 isRtl ? 'text-right' : 'text-left'
               } cursor-pointer`}
             >
+              <img
+                src={customAppIcon || './app-icon.png'}
+                alt="Juzisound"
+                className="w-7 h-7 sm:w-8 sm:h-8 rounded-md border border-[#6E5620] object-cover shrink-0 bg-[#08080A]"
+              />
               <span
                 className="font-mono text-[11px] sm:text-xs font-extrabold text-[#FBBF24] bg-[#1E180B] border border-[#6E5620] rounded px-1.5 py-0.5 shrink-0 leading-none"
                 dir="ltr"
@@ -1615,12 +1741,68 @@ export default function App() {
               <button
                 type="button"
                 disabled={updateBusy}
-                onClick={() => void handleCheckForUpdates()}
+                onClick={() => void handleCheckForUpdates(false)}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[#6E5620] bg-[#17130A] hover:border-[#F5D67A] disabled:opacity-50 text-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${updateBusy ? 'animate-spin' : ''}`} />
                 <span>{updateBusy ? t.checkingUpdates : t.checkUpdates}</span>
               </button>
+            </div>
+
+            {/* App Icon Customization & 1024x1024 Export Card */}
+            <div className="chassis-surface rounded-lg border border-[#2B2417] p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={customAppIcon || './app-icon.png'}
+                  alt={t.appIconTitle}
+                  className="w-14 h-14 rounded-xl border border-[#6E5620] object-cover shrink-0 bg-[#08080A] shadow-lg"
+                />
+                <div className="flex flex-col gap-0.5 text-xs min-w-0">
+                  <span className="font-bold text-[#F2EFE7]">{t.appIconTitle}</span>
+                  <span className="text-[11px] text-[#9E947A] leading-snug max-w-md">
+                    {t.appIconDesc}
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <input
+                  ref={appIconInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    handleAppIconFileChange(file);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => appIconInputRef.current?.click()}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#6E5620] bg-[#17130A] hover:border-[#F5D67A] text-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>{t.changeAppIconBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadAppIcon}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-gradient-to-b from-[#DFBD56] to-[#A6811E] text-[#09090B] border border-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t.downloadAppIconBtn}</span>
+                </button>
+                {customAppIcon && (
+                  <button
+                    type="button"
+                    onClick={handleResetAppIcon}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#3F3624] bg-[#101014] hover:border-[#9E947A] text-[#D8CFAF] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{t.resetAppIconBtn}</span>
+                  </button>
+                )}
+              </div>
             </div>
           </section>
         )}

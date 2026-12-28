@@ -195,6 +195,17 @@ export interface Translations {
   pwaIosStep2After: string;
   okBtn: string;
   offlineBadge: string;
+
+  // App Icon Customization
+  appIconTitle: string;
+  appIconDesc: string;
+  changeAppIconBtn: string;
+  downloadAppIconBtn: string;
+  resetAppIconBtn: string;
+  toastIconSaved: string;
+  toastIconReset: string;
+  toastIconDownloaded: string;
+  toastIconFailed: string;
 }
 
 const AR: Translations = {
@@ -326,7 +337,7 @@ const AR: Translations = {
   browserTitle: 'متصفح السيتات والملفات',
   browserSubtitle: 'يقرأ ملفات KSC / PCG / KMP / SF2 / WAV بأسمائها الحقيقية دون تحميل العينات في الذاكرة.',
   openFilesBtn: 'فتح ملفات / سيت',
-  openFolderBtn: 'مجلد سيت',
+  openFolderBtn: 'فتح مجلد عينات',
   autoLoop: 'تكرار تلقائي',
   searchPlaceholder: 'بحث بالاسم أو البنك...',
   mergeSamples: (c) => `دمج ${c} عينة`,
@@ -392,6 +403,16 @@ const AR: Translations = {
   pwaIosStep2After: ' للعمل الكامل بدون إنترنت.',
   okBtn: 'حسناً',
   offlineBadge: 'وضع عدم الاتصال — الأصوات المحفوظة تعمل بكامل الدقة',
+
+  appIconTitle: 'أيقونة التطبيق (App Icon)',
+  appIconDesc: 'اختر صورة مخصصة لتظهر كشعار في الشريط العلوي، أو حمّلها بمقاس 1024×1024 باسم app-icon.png لرفعها في public/.',
+  changeAppIconBtn: 'تغيير صورة الأيقونة',
+  downloadAppIconBtn: 'تحميل app-icon.png (1024×1024)',
+  resetAppIconBtn: 'استعادة الافتراضية',
+  toastIconSaved: 'تم حفظ صورة الأيقونة الجديدة بنجاح.',
+  toastIconReset: 'تمت استعادة أيقونة الكرونوس الافتراضية.',
+  toastIconDownloaded: 'تم تجهيز وتحميل ملف app-icon.png بمقاس 1024×1024.',
+  toastIconFailed: 'تعذرت قراءة ملف الصورة.',
 };
 
 const EN: Translations = {
@@ -523,7 +544,7 @@ const EN: Translations = {
   browserTitle: 'Korg Kronos / Pa Set & SF2 / WAV Browser',
   browserSubtitle: 'Reads KSC / PCG / KMP / SF2 / WAV with real patch names without loading PCM audio into RAM.',
   openFilesBtn: 'Open Files / Set',
-  openFolderBtn: 'Open Set Folder',
+  openFolderBtn: 'Open Samples Folder',
   autoLoop: 'Auto Loop',
   searchPlaceholder: 'Search by name or bank...',
   mergeSamples: (c) => `Merge ${c} samples`,
@@ -589,6 +610,16 @@ const EN: Translations = {
   pwaIosStep2After: ' for full offline live use.',
   okBtn: 'OK',
   offlineBadge: 'Offline Mode — Saved sounds play at full quality',
+
+  appIconTitle: 'App Icon',
+  appIconDesc: 'Pick a custom image to display in the top bar, or download it at 1024×1024 as app-icon.png for public/.',
+  changeAppIconBtn: 'Change App Icon',
+  downloadAppIconBtn: 'Download app-icon.png (1024×1024)',
+  resetAppIconBtn: 'Reset Default',
+  toastIconSaved: 'Custom app icon saved.',
+  toastIconReset: 'Default Kronos app icon restored.',
+  toastIconDownloaded: 'Downloaded app-icon.png at 1024×1024.',
+  toastIconFailed: 'Could not read image file.',
 };
 
 interface LanguageContextValue {
