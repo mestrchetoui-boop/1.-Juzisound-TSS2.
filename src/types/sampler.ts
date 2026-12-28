@@ -43,7 +43,16 @@ export interface InstrumentSettings {
   layerVolume?: number; // 0..1.2 secondary Dual Layer gain
 }
 
-export type KronosSlotColor = 'charcoal' | 'red' | 'blue' | 'green' | 'orange' | 'purple' | 'gold';
+export type KronosSlotColor =
+  | 'charcoal'
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'blue'
+  | 'purple'
+  | 'gold';
 
 export interface SavedInstrument {
   id: string;

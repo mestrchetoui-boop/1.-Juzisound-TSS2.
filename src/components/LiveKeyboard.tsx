@@ -1,5 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import { NOTE_NAMES_LATIN } from '../engine/maqamat';
+import { useI18n } from '../i18n/translations';
 
 interface LiveKeyboardProps {
   baseMidi?: number;
@@ -26,6 +27,7 @@ export const LiveKeyboard: React.FC<LiveKeyboardProps> = ({
   onNoteOn,
   onNoteOff,
 }) => {
+  const { t } = useI18n();
   const pointerNotesRef = useRef<Map<number, number>>(new Map());
 
   const { whiteKeys, blackKeys } = useMemo(() => {
@@ -85,7 +87,7 @@ export const LiveKeyboard: React.FC<LiveKeyboardProps> = ({
   return (
     <section
       className="rounded-b-lg border-t border-[#32333B] bg-[#09090C] p-1 sm:p-1.5 shrink-0 select-none touch-none"
-      aria-label="كلافيي تجربة الصوت"
+      aria-label={t.keyboardAria}
       dir="ltr"
     >
       <div

@@ -45,6 +45,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
         configurePlaybackAudioSession()
+        configureEdgeToEdgeFullscreen()
         startCoreMIDI()
         scheduleInitialBridgeSync()
         return true
@@ -52,6 +53,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler {
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         configurePlaybackAudioSession()
+        configureEdgeToEdgeFullscreen()
         registerScriptHandlerIfNeeded()
         connectAllMIDISources()
         markNativeBridgeAvailable()
@@ -93,6 +95,18 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler {
             try session.setActive(true)
         } catch {
             // Continue even if hardware rejects preferred buffer size
+        }
+    }
+
+    private func configureEdgeToEdgeFullscreen() {
+        let bg = UIColor(red: 8.0 / 255.0, green: 8.0 / 255.0, blue: 10.0 / 255.0, alpha: 1.0)
+        window?.backgroundColor = bg
+        if let wv = findWebView() {
+            wv.backgroundColor = bg
+            wv.isOpaque = false
+            wv.scrollView.backgroundColor = bg
+            wv.scrollView.contentInsetAdjustmentBehavior = .never
+            wv.scrollView.bounces = false
         }
     }
 
@@ -156,6 +170,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler {
         for delay in [0.4, 1.2, 2.5] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self = self else { return }
+                self.configureEdgeToEdgeFullscreen()
                 self.registerScriptHandlerIfNeeded()
                 self.connectAllMIDISources()
                 self.markNativeBridgeAvailable()

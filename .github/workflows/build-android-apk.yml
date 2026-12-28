@@ -42,11 +42,14 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Inject native Android USB-MIDI bridge plugin & enable Auto-Rotation
+      - name: Inject native Android USB-MIDI bridge, Immersive Fullscreen & Auto-Rotation
         run: |
           PKG_DIR="android/app/src/main/java/com/juzisound/tss2"
-          mkdir -p "$PKG_DIR"
+          RES_DIR="android/app/src/main/res/values"
+          mkdir -p "$PKG_DIR" "$RES_DIR"
           cp native/android/MidiBridgePlugin.kt "$PKG_DIR/MidiBridgePlugin.kt"
+          cp native/android/MainActivity.java "$PKG_DIR/MainActivity.java"
+          cp native/android/styles.xml "$RES_DIR/styles.xml"
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
             sed -i 's/android:screenOrientation="[^"]*"/android:screenOrientation="fullSensor"/g' "$MANIFEST"

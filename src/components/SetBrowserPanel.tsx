@@ -22,7 +22,6 @@ import type {
 import { indexFileListLazily, indexZipLazily } from '../engine/lazyZip';
 import {
   detectKorgSetFamily,
-  getSetFamilyLabel,
   parsePaContainerEntries,
   parsePaMultiKmpBuffer,
   type KorgSetFamily,
@@ -30,6 +29,7 @@ import {
 import { parseKmpBuffer, parseKscBuffer, parsePcgBuffer } from '../engine/korgParser';
 import { formatBytes, NOTE_NAMES_LATIN } from '../engine/maqamat';
 import { indexSf2Lazily, type Sf2LazyIndex } from '../engine/sf2Parser';
+import { useI18n } from '../i18n/translations';
 
 interface SetBrowserPanelProps {
   rawOptions: RawPcmImportOptions;
@@ -72,6 +72,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   onSaveSamples,
   busyMessage,
 }) => {
+  const { t, isRtl } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -146,7 +147,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       const kmpFiles = indexed.filter((e) => e.ext === '.kmp');
 
       for (let i = 0; i < kscFiles.length; i++) {
-        setIndexStatus(`قراءة فهرس KSC (${i + 1}/${kscFiles.length}): ${kscFiles[i].name}`);
+        setIndexStatus(t.indexingKsc(i + 1, kscFiles.length, kscFiles[i].name));
         try {
           const buf = await kscFiles[i].readBytes();
           parsedKscs.push(...parseKscBuffer(buf, kscFiles[i].path));
@@ -157,7 +158,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
       for (let i = 0; i < pcgFiles.length; i++) {
         const pf = pcgFiles[i];
-        setIndexStatus(`قراءة أصوات PCG (${i + 1}/${pcgFiles.length}): ${pf.name}`);
+        setIndexStatus(t.indexingPcg(i + 1, pcgFiles.length, pf.name));
         try {
           const buf = await pf.readBytes();
           const inPaSound = /\/sound\//i.test(pf.path.replace(/\\/g, '/'));
@@ -180,7 +181,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
       // Pa3X PERFORM/*.PRF
       for (let i = 0; i < prfFiles.length; i++) {
-        setIndexStatus(`قراءة PERFORM (Pa3X) (${i + 1}/${prfFiles.length}): ${prfFiles[i].name}`);
+        setIndexStatus(t.indexingPrf(i + 1, prfFiles.length, prfFiles[i].name));
         try {
           const buf = await prfFiles[i].readBytes();
           parsedPcgs.push(...parsePaContainerEntries(buf, prfFiles[i].path, 'perform'));
@@ -191,7 +192,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
       // Pa4X / Pa5X / Pa1000 / Pa700 KBDSET/*.KST
       for (let i = 0; i < kstFiles.length; i++) {
-        setIndexStatus(`قراءة KBDSET (Pa4X/5X) (${i + 1}/${kstFiles.length}): ${kstFiles[i].name}`);
+        setIndexStatus(t.indexingKst(i + 1, kstFiles.length, kstFiles[i].name));
         try {
           const buf = await kstFiles[i].readBytes();
           parsedPcgs.push(...parsePaContainerEntries(buf, kstFiles[i].path, 'kbdset'));
@@ -202,7 +203,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
       // Korg Kronos KMP + Korg Pa MULTISMP/RAM.KMP multi-bank files
       for (let i = 0; i < kmpFiles.length; i++) {
-        setIndexStatus(`قراءة خرائط المفاتيح KMP (${i + 1}/${kmpFiles.length}): ${kmpFiles[i].name}`);
+        setIndexStatus(t.indexingKmp(i + 1, kmpFiles.length, kmpFiles[i].name));
         try {
           const buf = await kmpFiles[i].readBytes();
           const multi = parsePaMultiKmpBuffer(buf, kmpFiles[i].path);
@@ -233,7 +234,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
       setIndexStatus(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'حدث خطأ أثناء فهرسة الملفات.');
+      setError(err instanceof Error ? err.message : t.indexError);
       setIndexStatus(null);
     } finally {
       setIndexing(false);
@@ -248,12 +249,12 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
     if (files.length === 1 && /\.(zip|set)$/i.test(files[0].name)) {
       const zipFile = files[0];
       setIndexing(true);
-      setIndexStatus(`قراءة فهرس الأرشيف دون استهلاك الرام: ${zipFile.name}...`);
+      setIndexStatus(t.indexingZip(zipFile.name));
       try {
         const indexed = await indexZipLazily(zipFile);
         await ingestEntries(zipFile.name, zipFile.size, indexed);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذر قراءة ملف الأرشيف ZIP/SET.');
+        setError(err instanceof Error ? err.message : t.zipError);
         setIndexing(false);
         setIndexStatus(null);
       }
@@ -263,7 +264,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
     if (files.length === 1 && /\.sf2$/i.test(files[0].name)) {
       const sf2File = files[0];
       setIndexing(true);
-      setIndexStatus(`فهرسة أصوات SF2: ${sf2File.name}...`);
+      setIndexStatus(t.indexingSf2(sf2File.name));
       try {
         const idx = await indexSf2Lazily(sf2File);
         setSourceLabel(sf2File.name);
@@ -275,7 +276,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         setSf2Index(idx);
         setTab('sf2');
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذر تحليل ملف SF2.');
+        setError(err instanceof Error ? err.message : t.sf2Error);
       } finally {
         setIndexing(false);
         setIndexStatus(null);
@@ -287,7 +288,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
     const indexed = indexFileListLazily(files);
     const label =
       (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] ||
-      (files.length === 1 ? files[0].name : `${files.length} ملفات`);
+      (files.length === 1 ? files[0].name : t.filesCountLabel(files.length));
     await ingestEntries(label, totalSize, indexed);
   };
 
@@ -353,10 +354,10 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
             ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
             : 'bg-[#17130A] border-[#6E5620] text-[#F5D67A] hover:border-[#D4AF37]'
         }`}
-        title="سماع ومعاينة الصوت قبل حفظه"
+        title={t.auditionTitle}
       >
         {isPlaying ? <Square className="w-3 h-3" /> : <Volume2 className="w-3.5 h-3.5" />}
-        <span>{isPlaying ? 'إيقاف' : 'سماع'}</span>
+        <span>{isPlaying ? t.stopBtn : t.auditionBtn}</span>
       </button>
     );
   };
@@ -404,10 +405,10 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-[#F3D37A]">
-              متصفح سيتات Korg Kronos / Pa وملفات SF2 / WAV
+              {t.browserTitle}
             </h2>
             <p className="text-[11px] text-[#A89E84]">
-              يقرأ جميع البرامج (Programs) والـ Combi وملفات KSC/KMP بأسمائها الحقيقية دون تحميل العينات في الرام.
+              {t.browserSubtitle}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -418,7 +419,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-gradient-to-b from-[#DFBD56] to-[#A6811E] text-[#09090B] text-xs font-bold border border-[#F8E29B] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>فتح ملفات / سيت</span>
+              <span>{t.openFilesBtn}</span>
             </button>
             <button
               type="button"
@@ -427,7 +428,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#4D3F1F] bg-[#121116] text-[#E5C158] hover:border-[#D4AF37] text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
               <FolderOpen className="w-3.5 h-3.5" />
-              <span>مجلد سيت</span>
+              <span>{t.openFolderBtn}</span>
             </button>
           </div>
         </div>
@@ -477,7 +478,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               onChange={(e) => onChangeRawOptions({ ...rawOptions, autoLoop: e.target.checked })}
               className="accent-[#D4AF37]"
             />
-            <span>Loop تلقائي</span>
+            <span>{t.autoLoop}</span>
           </label>
         </div>
       </div>
@@ -501,7 +502,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
             <div className="flex items-center gap-2 text-xs text-[#F3D37A] font-bold min-w-0">
               <Archive className="w-3.5 h-3.5 shrink-0" />
               <span className="font-mono truncate" dir="ltr">{sourceLabel}</span>
-              <span className="text-[#D4AF37] shrink-0">· {getSetFamilyLabel(setFamily)}</span>
+              <span className="text-[#D4AF37] shrink-0">· {t.setFamilyLabel[setFamily]}</span>
               <span className="text-[#9E947A] font-mono shrink-0">({formatBytes(sourceSize)})</span>
               {kscEntries.length > 0 && (
                 <span className="text-[#D4AF37] font-mono shrink-0">· KSC:{kscEntries.length}</span>
@@ -509,13 +510,19 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
             </div>
 
             <div className="relative w-full sm:w-56">
-              <Search className="w-3.5 h-3.5 text-[#8C8269] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search
+                className={`w-3.5 h-3.5 text-[#8C8269] ${
+                  isRtl ? 'right-2.5' : 'left-2.5'
+                } absolute top-1/2 -translate-y-1/2 pointer-events-none`}
+              />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="بحث بالاسم أو البنك..."
-                className="w-full bg-[#09090C] border border-[#342C1B] rounded pr-8 pl-2.5 py-1 text-xs text-[#F2EFE7] placeholder-[#6E6652] focus:outline-none focus:border-[#D4AF37]"
+                placeholder={t.searchPlaceholder}
+                className={`w-full bg-[#09090C] border border-[#342C1B] rounded ${
+                  isRtl ? 'pr-8 pl-2.5' : 'pl-8 pr-2.5'
+                } py-1 text-xs text-[#F2EFE7] placeholder-[#6E6652] focus:outline-none focus:border-[#D4AF37]`}
               />
             </div>
           </div>
@@ -632,12 +639,12 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
             <div className="rounded border border-[#6E5620] bg-[#15120A] p-2 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#F3D37A]">
                 <Layers className="w-3.5 h-3.5" />
-                <span>دمج {selectedEntries.length} عينة</span>
+                <span>{t.mergeSamples(selectedEntries.length)}</span>
                 <input
                   type="text"
                   value={batchName}
                   onChange={(e) => setBatchName(e.target.value)}
-                  placeholder="اسم الصوت..."
+                  placeholder={t.batchNamePlaceholder}
                   className="bg-[#09090C] border border-[#4D3F1F] rounded px-2 py-0.5 text-xs text-[#F2EFE7] w-36"
                 />
               </div>
@@ -660,7 +667,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                   }
                   className="px-2.5 py-1 text-xs font-bold rounded bg-[#D4AF37] text-[#09090B] cursor-pointer"
                 >
-                  حفظ
+                  {t.saveBtn}
                 </button>
               </div>
             </div>
@@ -705,10 +712,10 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                       disabled={isBusy}
                       onClick={() => void onLoadLivePcg(prog, allPcgItems, kmpList, kscEntries, entries)}
                       className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
-                      title="فتح على الكلافيي"
+                      title={t.playTitle}
                     >
                       <Play className="w-3 h-3" />
-                      <span>عزف</span>
+                      <span>{t.playBtn}</span>
                     </button>
                     <button
                       type="button"
@@ -717,7 +724,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                       className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
                     >
                       <HardDriveDownload className="w-3 h-3" />
-                      <span>إضافة لمكتبتي</span>
+                      <span>{t.addToLibraryBtn}</span>
                     </button>
                   </div>
                 </div>
@@ -746,7 +753,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                       className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
                     >
                       <Play className="w-3 h-3" />
-                      <span>عزف</span>
+                      <span>{t.playBtn}</span>
                     </button>
                     <button
                       type="button"
@@ -755,7 +762,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                       className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
                     >
                       <HardDriveDownload className="w-3 h-3" />
-                      <span>إضافة لمكتبتي</span>
+                      <span>{t.addToLibraryBtn}</span>
                     </button>
                   </div>
                 </div>
@@ -785,7 +792,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                       className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
                     >
                       <Play className="w-3 h-3" />
-                      <span>عزف</span>
+                      <span>{t.playBtn}</span>
                     </button>
                     <button
                       type="button"
@@ -794,7 +801,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                       className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
                     >
                       <HardDriveDownload className="w-3 h-3" />
-                      <span>إضافة لمكتبتي</span>
+                      <span>{t.addToLibraryBtn}</span>
                     </button>
                   </div>
                 </div>
@@ -836,7 +843,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                         className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
                       >
                         <Play className="w-3 h-3" />
-                        <span>عزف</span>
+                        <span>{t.playBtn}</span>
                       </button>
                       <button
                         type="button"
@@ -845,7 +852,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                         className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
                       >
                         <HardDriveDownload className="w-3 h-3" />
-                        <span>إضافة لمكتبتي</span>
+                        <span>{t.addToLibraryBtn}</span>
                       </button>
                     </div>
                   </div>
@@ -861,7 +868,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               (tab === 'sf2' && filteredSf2.length === 0) ||
               (tab === 'samples' && filteredSamples.length === 0)) && (
               <div className="px-4 py-6 text-xs text-[#9E947A] text-center">
-                لا توجد نتائج مطابقة للبحث.
+                {t.noSearchResults}
               </div>
             )}
           </div>

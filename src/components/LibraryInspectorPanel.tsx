@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { JuzisoundAudioEngine } from '../engine/audioEngine';
 import { formatBytes, midiToNoteName } from '../engine/maqamat';
+import { useI18n } from '../i18n/translations';
 import type { LoadedInstrument, SavedInstrument, ZoneMetadata } from '../types/sampler';
 
 interface LibraryInspectorPanelProps {
@@ -50,6 +51,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
   onImportPack,
   packBusy = false,
 }) => {
+  const { t, isRtl } = useI18n();
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const packInputRef = useRef<HTMLInputElement | null>(null);
@@ -154,7 +156,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
         <div className="flex items-center justify-between border-b border-[#252016] pb-3">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[#D4AF37]" />
-            <h2 className="text-base font-bold text-[#F3D37A]">مكتبتي الحية (IndexedDB)</h2>
+            <h2 className="text-base font-bold text-[#F3D37A]">{t.libraryTitle}</h2>
           </div>
           {storageUsage && (
             <span className="font-mono text-xs text-[#9E947A]">
@@ -172,7 +174,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
             className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#7D6324] bg-gradient-to-b from-[#2A210D] to-[#171207] hover:border-[#F5D67A] disabled:opacity-40 text-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5 shrink-0" />
-            <span>تصدير سيتي الكامل</span>
+            <span>{t.exportPackBtn}</span>
           </button>
           <button
             type="button"
@@ -181,14 +183,17 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
             className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-xs font-bold cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5 shrink-0 text-[#D4AF37]" />
-            <span>استيراد سيت جاهز</span>
+            <span>{t.importPackBtn}</span>
           </button>
         </div>
 
         {instruments.length === 0 ? (
           <div className="py-12 px-4 text-center text-sm text-[#9E947A] leading-relaxed">
-            لا توجد أصوات محفوظة في المكتبة المحلية بعد.<br />
-            انتقل إلى <strong className="text-[#E5C158]">متصفح السيتات والملفات</strong> واستورد ملفاتك الحقيقية ثم اضغط «حفظ في مكتبتي الحية».
+            {t.libraryEmptyLine1}
+            <br />
+            {t.libraryEmptyLine2Before}
+            <strong className="text-[#E5C158]">{t.libraryEmptyLine2Highlight}</strong>
+            {t.libraryEmptyLine2After}
           </div>
         ) : (
           <div className="divide-y divide-[#201C14] max-h-[540px] overflow-y-auto">
@@ -204,7 +209,9 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => onSelectInstrument(inst.id, false)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-right cursor-pointer"
+                    className={`flex items-center gap-3 min-w-0 flex-1 ${
+                      isRtl ? 'text-right' : 'text-left'
+                    } cursor-pointer`}
                   >
                     <span
                       className={`font-mono text-sm font-bold px-2 py-1 rounded border shrink-0 ${
@@ -218,7 +225,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                     <div className="flex flex-col min-w-0">
                       <span className="text-sm font-semibold text-[#F2EFE7] truncate">{inst.name}</span>
                       <span className="text-[11px] text-[#9E947A] font-mono truncate">
-                        {SOURCE_LABELS[inst.sourceType]} · {inst.zones.length} Zones · {formatBytes(inst.totalBytes)}
+                        {SOURCE_LABELS[inst.sourceType]} · {t.zonesBadge(inst.zones.length)} · {formatBytes(inst.totalBytes)}
                       </span>
                     </div>
                   </button>
@@ -227,7 +234,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectInstrument(inst.id, true)}
-                      title="عزف مباشر"
+                      title={t.livePlayTitle}
                       className="p-2 rounded border border-[#352C1B] text-[#E5C158] hover:border-[#D4AF37] cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5" />
@@ -235,7 +242,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => void onDeleteInstrument(inst.id)}
-                      title="حذف الصوت من IndexedDB"
+                      title={t.deleteTitle}
                       className="p-2 rounded border border-[#352C1B] text-[#9E947A] hover:text-[#F07E6E] hover:border-[#7C3227] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -252,13 +259,13 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
       <section className="lg:col-span-7 chassis-surface rounded-lg border border-[#2B2417] p-4 flex flex-col gap-4">
         {!activeInst ? (
           <div className="py-20 text-center text-sm text-[#9E947A]">
-            اختر صوتاً من المكتبة لعرض خريطة توزيع المفاتيح (Key Zones) وموجة الـ PCM ونقاط التكرار.
+            {t.inspectorEmpty}
           </div>
         ) : (
           <>
             <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#252016] pb-3">
               <div className="flex flex-col gap-1 flex-1 min-w-[200px]">
-                <label className="text-xs text-[#9E947A]">اسم الصوت</label>
+                <label className="text-xs text-[#9E947A]">{t.soundNameLabel}</label>
                 <input
                   type="text"
                   value={activeInst.name}
@@ -267,7 +274,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                 />
               </div>
               <div className="flex flex-col gap-1 w-28">
-                <label className="text-xs text-[#9E947A]">رقم البرنامج (0-9)</label>
+                <label className="text-xs text-[#9E947A]">{t.programNumLabel}</label>
                 <input
                   type="number"
                   min={1}
@@ -285,8 +292,8 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
             {/* Visual Key Zone Range Bars (0..127 MIDI) */}
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between text-xs text-[#9E947A]">
-                <span>خريطة توزيع المفاتيح (Key Zones · C-1 إلى G9)</span>
-                <span className="font-mono">{activeInst.zones.length} عينة</span>
+                <span>{t.keyZonesTitle}</span>
+                <span className="font-mono">{t.sampleCount(activeInst.zones.length)}</span>
               </div>
               <div className="flex flex-col gap-1.5 max-h-48 overflow-y-auto bg-[#070709] border border-[#241E14] rounded p-2.5" dir="ltr">
                 {activeInst.zones.map((zone) => {
@@ -337,7 +344,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                     <span className="text-xs text-[#9E947A] font-mono">
                       {selectedZone.sampleRate} Hz · {selectedZone.channels === 2 ? 'Stereo' : 'Mono'} ·{' '}
                       {(selectedZone.numFrames / selectedZone.sampleRate).toFixed(2)}s ·{' '}
-                      Loop: {selectedZone.loopEnabled ? `${selectedZone.loopStart}–${selectedZone.loopEnd}` : 'مغلق'}
+                      Loop: {selectedZone.loopEnabled ? `${selectedZone.loopStart}–${selectedZone.loopEnd}` : t.loopOff}
                     </span>
                   </div>
 
@@ -348,17 +355,17 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                       className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border border-[#5A4820] text-[#F3D37A] hover:border-[#D4AF37] cursor-pointer"
                     >
                       <Volume2 className="w-3.5 h-3.5" />
-                      <span>تجربة العينة</span>
+                      <span>{t.auditionZoneBtn}</span>
                     </button>
                     {selectedZone.endianness && (
                       <button
                         type="button"
                         onClick={() => void onSwapZoneEndianness(activeInst, selectedZone)}
                         className="flex items-center gap-1.5 px-3 py-1.5 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
-                        title="عكس ترتيب بايتات 16-bit إذا ظهر تشويش في عينة Korg خام"
+                        title={t.swapEndianTitle}
                       >
                         <ArrowLeftRight className="w-3.5 h-3.5" />
-                        <span>عكس BE/LE ({selectedZone.endianness.toUpperCase()})</span>
+                        <span>{t.swapEndianBtn(selectedZone.endianness.toUpperCase())}</span>
                       </button>
                     )}
                   </div>
@@ -373,7 +380,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <label className="flex flex-col gap-1 text-[#A89E84]">
-                    <span>أدنى مفتاح (Low Key)</span>
+                    <span>{t.lowKeyLabel}</span>
                     <input
                       type="number"
                       min={0}
@@ -388,7 +395,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                     />
                   </label>
                   <label className="flex flex-col gap-1 text-[#A89E84]">
-                    <span>أعلى مفتاح (High Key)</span>
+                    <span>{t.highKeyLabel}</span>
                     <input
                       type="number"
                       min={0}
@@ -403,7 +410,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                     />
                   </label>
                   <label className="flex flex-col gap-1 text-[#A89E84]">
-                    <span>المفتاح الأصلي (Root)</span>
+                    <span>{t.rootKeyLabel}</span>
                     <input
                       type="number"
                       min={0}
@@ -426,7 +433,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                       }
                       className="accent-[#D4AF37]"
                     />
-                    <span>تفعيل التكرار الناعم</span>
+                    <span>{t.enableLoopLabel}</span>
                   </label>
                 </div>
               </div>

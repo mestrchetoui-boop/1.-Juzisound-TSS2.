@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
+  Download,
   FolderOpen,
+  Globe,
+  Keyboard,
   Layers,
   Library,
+  Maximize2,
+  Minimize2,
   Minus,
+  Music2,
   Plus,
   RefreshCw,
   Save,
@@ -12,6 +19,7 @@ import {
   Sparkles,
   Square,
   Usb,
+  X,
 } from 'lucide-react';
 import { JuzisoundAudioEngine } from './engine/audioEngine';
 import {
@@ -59,16 +67,60 @@ import { OfflineBadge, PWAInstallButton } from './components/PWAInstallButton';
 import { formatKronosBankSlot, QuickKeypad } from './components/QuickKeypad';
 import { SetBrowserPanel } from './components/SetBrowserPanel';
 import { VUMeterCanvas } from './components/VUMeterCanvas';
+import { useI18n } from './i18n/translations';
 
 type WorkspaceView = 'live' | 'fx' | 'browser' | 'library';
 
-const APP_VERSION = 'v1.0.0';
+const APP_VERSION = '1.0.0';
+// Replace YOUR_USERNAME/juzisound-tss2 with your GitHub repository path after exporting.
+const UPDATE_VERSION_URL =
+  'https://raw.githubusercontent.com/YOUR_USERNAME/juzisound-tss2/main/public/version.json';
+
+const PREF_SHOW_SCALE_KEY = 'juzisound_show_scale';
+const PREF_SHOW_KEYS_KEY = 'juzisound_show_keys';
+
+interface RemoteVersionInfo {
+  version: string;
+  notes?: string;
+  notesEn?: string;
+  downloadUrl: string;
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === '0' || raw === 'false') return false;
+    if (raw === '1' || raw === 'true') return true;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
 
 const COMPUTER_KEY_TO_MIDI: Record<string, number> = {
   a: 60, w: 61, s: 62, e: 63, d: 64, f: 65, t: 66, g: 67, y: 68, h: 69, u: 70, j: 71, k: 72, o: 73, l: 74,
 };
 
 export default function App() {
+  const { t, lang, isRtl, toggleLang } = useI18n();
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
   const engineRef = useRef<JuzisoundAudioEngine | null>(null);
   if (!engineRef.current) {
     engineRef.current = new JuzisoundAudioEngine();
@@ -79,6 +131,8 @@ export default function App() {
   const autoSaveTimerRef = useRef<number | null>(null);
 
   const [view, setView] = useState<WorkspaceView>('live');
+  const [showScale, setShowScale] = useState<boolean>(() => readBoolPref(PREF_SHOW_SCALE_KEY, true));
+  const [showKeys, setShowKeys] = useState<boolean>(() => readBoolPref(PREF_SHOW_KEYS_KEY, true));
   const [instruments, setInstruments] = useState<SavedInstrument[]>([]);
   const [activeInstrumentId, setActiveInstrumentId] = useState<string | null>(null);
   const [loadedInstrument, setLoadedInstrument] = useState<LoadedInstrument | null>(null);
@@ -94,6 +148,7 @@ export default function App() {
   const [modWheelActive, setModWheelActive] = useState(false);
   const [packBusy, setPackBusy] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateModal, setUpdateModal] = useState<RemoteVersionInfo | null>(null);
 
   const [telemetry, setTelemetry] = useState<VoiceTelemetry>(() => engine.getTelemetry());
   const [midiState, setMidiState] = useState<MidiState>({
@@ -101,7 +156,7 @@ export default function App() {
     connected: false,
     inputs: [],
     selectedInputId: 'all',
-    lastMessage: 'MIDI غير متصل',
+    lastMessage: '',
     lastNote: null,
     lastVelocity: 0,
     pitchBend: 0,
@@ -112,6 +167,90 @@ export default function App() {
 
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+
+  const enterImmersiveFullscreen = useCallback(async () => {
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+      };
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: (options?: FullscreenOptions) => Promise<void> | void;
+      };
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Ignore silently on browsers / WebViews that handle fullscreen natively (e.g. iOS/APK)
+    }
+  }, []);
+
+  const toggleImmersiveFullscreen = useCallback(async () => {
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        if (typeof doc.exitFullscreen === 'function') {
+          await doc.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          await doc.webkitExitFullscreen();
+        }
+      } else {
+        await enterImmersiveFullscreen();
+      }
+    } catch {
+      // Ignore silently if unsupported
+    }
+  }, [enterImmersiveFullscreen]);
+
+  useEffect(() => {
+    const syncFs = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    syncFs();
+
+    // Auto-enter fullscreen on first touch/click on mobile/web browsers
+    const onFirstGesture = () => {
+      void enterImmersiveFullscreen();
+      window.removeEventListener('pointerdown', onFirstGesture);
+    };
+    const isStandalone =
+      window.matchMedia?.('(display-mode: fullscreen)').matches ||
+      window.matchMedia?.('(display-mode: standalone)').matches;
+    if (!isStandalone) {
+      window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    }
+
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+      window.removeEventListener('pointerdown', onFirstGesture);
+    };
+  }, [enterImmersiveFullscreen]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PREF_SHOW_SCALE_KEY, showScale ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [showScale]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PREF_SHOW_KEYS_KEY, showKeys ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [showKeys]);
 
   const [rawOptions, setRawOptions] = useState<RawPcmImportOptions>({
     endianness: 'be',
@@ -180,7 +319,7 @@ export default function App() {
         }
         if (switchToLive) setView('live');
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'تعذر تحميل الصوت من IndexedDB.', 'err');
+        showToast(err instanceof Error ? err.message : tRef.current.toastLoadFailed, 'err');
       }
     },
     [engine, showToast]
@@ -357,7 +496,7 @@ export default function App() {
     await updateInstrumentMetadata(updated);
     setLoadedInstrument({ ...loadedInstrument, instrument: updated });
     await refreshLibrary();
-    showToast(`تم حفظ إعدادات «${updated.name}»`);
+    showToast(t.toastSettingsSaved(updated.name));
   };
 
   const handleSetSlotColor = async (inst: SavedInstrument, color: KronosSlotColor) => {
@@ -379,9 +518,9 @@ export default function App() {
       const vol = settings.layerVolume ?? 0.65;
       engine.setLayerVolume(vol);
       updateEngineSetting('layerInstrumentId', cleanId);
-      showToast(`تم تفعيل الطبقة الثانية: «${loadedLayer.instrument.name}»`);
+      showToast(t.toastLayerEnabled(loadedLayer.instrument.name));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'تعذر تحميل الطبقة الثانية.', 'err');
+      showToast(err instanceof Error ? err.message : t.toastLayerFailed, 'err');
     }
   };
 
@@ -398,9 +537,9 @@ export default function App() {
       a.click();
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-      showToast(`تم تصدير السيت الكامل (${instrumentCount} صوت · ${sampleCount} عينة)`);
+      showToast(t.toastPackExported(instrumentCount, sampleCount));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'فشل تصدير السيت الكامل.', 'err');
+      showToast(err instanceof Error ? err.message : t.toastPackExportFailed, 'err');
     } finally {
       setPackBusy(false);
     }
@@ -415,9 +554,9 @@ export default function App() {
       if (!activeInstrumentId && list.length > 0) {
         await selectSavedInstrument(list[0].id);
       }
-      showToast(`تم استيراد السيت بنجاح (${instrumentCount} صوت · ${sampleCount} عينة)`);
+      showToast(t.toastPackImported(instrumentCount, sampleCount));
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'فشل استيراد ملف السيت.', 'err');
+      showToast(err instanceof Error ? err.message : t.toastPackImportFailed, 'err');
     } finally {
       setPackBusy(false);
     }
@@ -425,26 +564,47 @@ export default function App() {
 
   const handleCheckForUpdates = async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      showToast('أنت في وضع الأوفلاين — التطبيق يعمل بدون إنترنت وبأمان كامل.');
+      showToast(t.updateOfflineMsg, 'err');
       return;
     }
     setUpdateBusy(true);
     try {
-      // Clear ONLY Service Worker Cache Storage — NEVER touch IndexedDB or saved sounds!
-      if ('serviceWorker' in navigator) {
-        const regs = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(regs.map((r) => r.update()));
+      let data: RemoteVersionInfo | null = null;
+      // 1. Try real GitHub raw version.json manifest
+      try {
+        const res = await fetch(UPDATE_VERSION_URL, { cache: 'no-store' });
+        if (res.ok) {
+          data = (await res.json()) as RemoteVersionInfo;
+        }
+      } catch {
+        // Fallback handled below
       }
-      if ('caches' in window) {
-        const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
+      // 2. Fallback to same-origin ./version.json if placeholder repo slug isn't configured yet
+      if (!data) {
+        const localRes = await fetch('./version.json', { cache: 'no-store' });
+        if (localRes.ok) {
+          data = (await localRes.json()) as RemoteVersionInfo;
+        }
       }
-      showToast('تم مسح الكاش وجاري جلب أحدث نسخة دون المساس بأصواتك...');
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 650);
+
+      if (!data || !data.version) {
+        showToast(t.updateCheckErr, 'err');
+        return;
+      }
+
+      if (compareSemver(data.version, APP_VERSION) > 0) {
+        setUpdateModal({
+          version: data.version,
+          notes: data.notes,
+          notesEn: data.notesEn,
+          downloadUrl: data.downloadUrl || 'https://gumroad.com',
+        });
+      } else {
+        showToast(t.updateLatestToast);
+      }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'تعذر فحص التحديثات الآن.', 'err');
+      showToast(err instanceof Error ? err.message : t.updateCheckErr, 'err');
+    } finally {
       setUpdateBusy(false);
     }
   };
@@ -504,7 +664,7 @@ export default function App() {
         instrument.settings?.warmEqEnabled ?? DEFAULT_INSTRUMENT_SETTINGS.warmEqEnabled,
     });
     setView('live');
-    showToast(`جاهز للعزف: «${instrument.name}» (${instrument.zones.length} عينة)`);
+    showToast(t.toastReadyToPlay(instrument.name, instrument.zones.length));
   };
 
   const finishSave = async (
@@ -512,7 +672,7 @@ export default function App() {
     parsedSamples: Map<string, KorgParsedSample>
   ) => {
     handleStopAudition();
-    setBusyMessage(`حفظ دائم داخل IndexedDB: ${instrument.name}...`);
+    setBusyMessage(t.toastSavingPermanent(instrument.name));
     await requestPersistentStorage();
     await saveInstrumentWithSamples(
       {
@@ -523,9 +683,7 @@ export default function App() {
     );
     await refreshLibrary();
     await selectSavedInstrument(instrument.id, false);
-    showToast(
-      `تم حفظ «${instrument.name}» نهائياً برقم ${String(instrument.programNumber).padStart(3, '0')}`
-    );
+    showToast(t.toastSavedPermanent(instrument.name, String(instrument.programNumber).padStart(3, '0')));
   };
 
   const runImport = async (fn: () => Promise<void>) => {
@@ -533,7 +691,7 @@ export default function App() {
       await fn();
     } catch (err) {
       setAuditioningId(null);
-      showToast(err instanceof Error ? err.message : 'فشل استخراج الصوت.', 'err');
+      showToast(err instanceof Error ? err.message : t.toastExtractFailed, 'err');
     } finally {
       setBusyMessage(null);
     }
@@ -631,7 +789,7 @@ export default function App() {
         setActiveInstrumentId(null);
       }
     }
-    showToast('تم حذف الصوت من المكتبة.');
+    showToast(t.toastDeleted);
   };
 
   const handleUpdateInstrument = async (updated: SavedInstrument) => {
@@ -651,30 +809,40 @@ export default function App() {
       const updated = await swapSampleEndiannessInDB(inst, zone);
       await refreshLibrary();
       await selectSavedInstrument(updated.id, false);
-      showToast('تم عكس بايتات العينة (BE ↔ LE).');
+      showToast(t.toastEndianSwapped);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'تعذر عكس بايتات العينة.', 'err');
+      showToast(err instanceof Error ? err.message : t.toastEndianFailed, 'err');
     }
   };
 
   const activeInst = loadedInstrument?.instrument || null;
   const isLive = view === 'live';
+  const expandedMode = isLive && !showScale && !showKeys;
+  const localizedMidiStatus = !midiState.supported
+    ? t.midiUnsupported
+    : midiState.connected
+      ? t.midiConnected(midiState.inputs.map((i) => i.name).join(', '))
+      : midiState.inputs.length === 0
+        ? t.midiNoDevices
+        : t.midiDisconnected;
 
   return (
     <div
-      className={`bg-[#08080A] text-[#F2EFE7] flex flex-col ${
-        isLive ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+      className={`w-screen bg-[#08080A] text-[#F2EFE7] flex flex-col ${
+        isLive ? 'h-screen h-[100dvh] overflow-hidden' : 'min-h-screen min-h-[100dvh]'
       }`}
     >
       {/* Korg Kronos Top Header & LCD Display */}
-      <header className="shrink-0 z-30 kronos-header">
-        <div className="max-w-[1440px] mx-auto px-2 sm:px-3.5 py-1.5 landscape:py-1 flex items-center justify-between gap-2">
+      <header className="shrink-0 z-30 kronos-header w-full">
+        <div className="w-full px-2 sm:px-3 py-1 flex items-center justify-between gap-1.5 sm:gap-2">
           {/* Kronos LCD Readout: Bank/Slot + Large Sound Name + Live VU Meter */}
-          <div className="kronos-lcd rounded-md px-2.5 sm:px-3 py-1 flex items-center justify-between gap-2 sm:gap-3 min-w-0 flex-1 max-w-[660px]">
+          <div className="kronos-lcd rounded-md px-2 sm:px-3 py-1 flex items-center justify-between gap-2 min-w-0 flex-1 max-w-[540px]">
             <button
               type="button"
               onClick={() => setView('live')}
-              className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 text-right cursor-pointer"
+              className={`flex items-center gap-2 min-w-0 flex-1 ${
+                isRtl ? 'text-right' : 'text-left'
+              } cursor-pointer`}
             >
               <span
                 className="font-mono text-[11px] sm:text-xs font-extrabold text-[#FBBF24] bg-[#1E180B] border border-[#6E5620] rounded px-1.5 py-0.5 shrink-0 leading-none"
@@ -682,25 +850,77 @@ export default function App() {
               >
                 {activeInst
                   ? isPreviewMode
-                    ? 'PRV'
+                    ? t.previewTag
                     : formatKronosBankSlot(activeInst.programNumber)
                   : 'U-A ---'}
               </span>
-              <span className="text-sm sm:text-lg landscape:text-base font-extrabold leading-tight text-white truncate">
-                {activeInst ? activeInst.name : 'Juzisound TSS-2'}
+              <span className="text-sm sm:text-base landscape:text-base font-extrabold leading-tight text-white truncate">
+                {activeInst ? activeInst.name : t.appBrandEmpty}
               </span>
             </button>
 
-            <VUMeterCanvas engine={engine} compact />
+            <div className="hidden sm:block shrink-0">
+              <VUMeterCanvas engine={engine} compact />
+            </div>
           </div>
 
-          {/* Right Kronos Function Buttons: MIDI + Super Articulation + FX + Sets + Library */}
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Right Kronos Function Buttons: Scale Toggle + Keys Toggle + Lang + MIDI + Articulation + FX + Sets + Library */}
+          <div className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar">
+            {/* Independent Scale (Tashreeq) Show/Hide Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setView('live');
+                setShowScale((prev) => !prev);
+              }}
+              aria-pressed={showScale}
+              title={t.scaleToggleTitle}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                showScale
+                  ? 'border-[#D4AF37] bg-[#241C09] text-[#FDE68A]'
+                  : 'border-[#3F404A] bg-[#121217] text-[#9CA3AF] hover:border-[#7B7D8A]'
+              }`}
+            >
+              <Music2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">{t.scaleToggle}</span>
+            </button>
+
+            {/* Independent Bottom Touch Keyboard Show/Hide Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setView('live');
+                setShowKeys((prev) => !prev);
+              }}
+              aria-pressed={showKeys}
+              title={t.keysToggleTitle}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                showKeys
+                  ? 'border-[#D4AF37] bg-[#241C09] text-[#FDE68A]'
+                  : 'border-[#3F404A] bg-[#121217] text-[#9CA3AF] hover:border-[#7B7D8A]'
+              }`}
+            >
+              <Keyboard className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">{t.keysToggle}</span>
+            </button>
+
+            {/* Language Toggle AR / EN */}
+            <button
+              type="button"
+              onClick={toggleLang}
+              title={t.langBtnTitle}
+              className="flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border border-[#5D491F] bg-[#17130A] hover:border-[#F5D67A] text-[#F5D67A] text-[10px] sm:text-[11px] font-mono font-extrabold whitespace-nowrap cursor-pointer transition-colors"
+              dir="ltr"
+            >
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.langBtnLabel}</span>
+            </button>
+
             {/* USB MIDI Status & Quick Reconnect */}
             <button
               type="button"
               onClick={() => midiRef.current?.reconnect()}
-              title={midiState.lastMessage}
+              title={localizedMidiStatus}
               className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[10px] sm:text-[11px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
                 midiState.connected
                   ? 'border-[#34D399]/70 bg-[#0B2219] text-[#A7F3D0]'
@@ -709,7 +929,9 @@ export default function App() {
               dir="ltr"
             >
               <Usb className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden lg:inline">{midiState.connected ? 'USB MIDI' : 'NO MIDI'}</span>
+              <span className="hidden 2xl:inline">
+                {midiState.connected ? t.midiConnectedShort : t.midiDisconnectedShort}
+              </span>
             </button>
 
             {/* Super Articulation (linked with Mod Wheel CC1) */}
@@ -717,74 +939,90 @@ export default function App() {
               type="button"
               onClick={handleToggleSuperArt}
               aria-pressed={superArtEnabled || modWheelActive}
-              title="لمسة حية (Super Articulation) — مرتبطة أيضاً بعجلة Modulation"
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+              title={t.superArtTitle}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all ${
                 superArtEnabled || modWheelActive
                   ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FFFBEB] text-[#090704] shadow-[0_0_14px_rgba(245,158,11,0.65)]'
                   : 'bg-gradient-to-b from-[#242016] to-[#13110C] border-[#786026] text-[#F5D67A] hover:border-[#F59E0B]'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">لمسة حية</span>
+              <span className="hidden lg:inline">{t.superArt}</span>
             </button>
 
             {/* FX Button */}
             <button
               type="button"
               onClick={() => setView(view === 'fx' ? 'live' : 'fx')}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-3 rounded border text-[11px] sm:text-xs font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+              title={t.fxBtn}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all ${
                 view === 'fx'
                   ? 'bg-gradient-to-b from-[#FBBF24] to-[#B45309] border-[#FEF08A] text-[#090704] shadow-[0_0_12px_rgba(245,158,11,0.45)]'
                   : 'bg-gradient-to-b from-[#27272E] to-[#141418] border-[#66604E] text-[#F5EFE0] hover:border-[#F59E0B]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-[#F5D67A]" />
-              <span className="hidden sm:inline">المؤثرات FX</span>
-              <span className="sm:hidden">FX</span>
+              <span className="hidden xl:inline">{t.fxBtn}</span>
+              <span className="xl:hidden">{t.fxBtnShort}</span>
             </button>
 
             {/* Sets / Browser */}
             <button
               type="button"
               onClick={() => setView(view === 'browser' ? 'live' : 'browser')}
-              title="السيتات والملفات"
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              title={t.setsBtn}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
                 view === 'browser'
                   ? 'bg-[#D4AF37] border-[#F8E29B] text-[#09090B]'
                   : 'bg-[#121217] border-[#3F404A] text-[#D1D5DB] hover:border-[#D4AF37]'
               }`}
             >
               <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">السيتات</span>
+              <span className="hidden 2xl:inline">{t.setsBtn}</span>
             </button>
 
             {/* Saved Library */}
             <button
               type="button"
               onClick={() => setView(view === 'library' ? 'live' : 'library')}
-              title="المكتبة المحفوظة"
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              title={t.libraryBtn(instruments.length)}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
                 view === 'library'
                   ? 'bg-[#D4AF37] border-[#F8E29B] text-[#09090B]'
                   : 'bg-[#121217] border-[#3F404A] text-[#D1D5DB] hover:border-[#D4AF37]'
               }`}
             >
               <Library className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">المكتبة ({instruments.length})</span>
+              <span className="hidden 2xl:inline">{t.libraryBtn(instruments.length)}</span>
             </button>
 
             <div className="hidden 2xl:flex">
               <PWAInstallButton />
             </div>
+
+            {/* Web Fullscreen Toggle Button */}
+            <button
+              type="button"
+              onClick={() => void toggleImmersiveFullscreen()}
+              title={isFullscreen ? t.fullscreenExitTitle : t.fullscreenEnterTitle}
+              aria-label={isFullscreen ? t.fullscreenExitTitle : t.fullscreenEnterTitle}
+              className="flex items-center justify-center h-9 landscape:h-8 w-8 rounded border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] text-[#F5D67A] cursor-pointer transition-colors shrink-0"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
+      {/* Main Content Area (edge-to-edge on live stage) */}
       <main
-        className={`max-w-[1440px] w-full mx-auto px-2 sm:px-3.5 py-1.5 sm:py-2 flex-1 flex flex-col gap-1.5 sm:gap-2 ${
-          isLive ? 'min-h-0 overflow-hidden' : ''
-        }`}
+        className={`w-full mx-auto ${
+          isLive ? 'px-1.5 sm:px-2 py-1 flex-1 min-h-0 overflow-hidden' : 'max-w-[1440px] px-2 sm:px-3.5 py-1.5 sm:py-2 flex-1'
+        } flex flex-col gap-1.5`}
       >
         {toast && (
           <div
@@ -800,115 +1038,119 @@ export default function App() {
 
         {/* ===== VIEW 1: KORG KRONOS SET LIST LIVE STAGE ===== */}
         {view === 'live' && (
-          <div className="flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-2 overflow-hidden">
-            {/* Bank Tabs + Compact Tashreeq + 16 Color-Coded 3D Slots (4x4 Landscape / 2x8 Portrait) */}
+          <div className="flex-1 min-h-0 flex flex-col gap-1.5 overflow-hidden">
+            {/* Bank Tabs + Optional Tashreeq + 16 Vibrant Color-Coded 3D Slots */}
             <QuickKeypad
               instruments={instruments}
               activeInstrumentId={activeInstrumentId}
               tashreeqCents={tashreeqCents}
+              showScale={showScale}
+              expandedMode={expandedMode}
               onToggleTashreeq={handleToggleTashreeq}
               onResetTashreeq={handleResetTashreeq}
               onSelectInstrument={(id) => void selectSavedInstrument(id)}
               onSetSlotColor={(inst, color) => void handleSetSlotColor(inst, color)}
             />
 
-            {/* Bottom Keyboard Dock: Quick Controls (Mono/Legato, Portamento, Octave -/+) + Wide Keybed */}
-            <div className="kronos-panel rounded-lg shrink-0 overflow-hidden">
-              <div
-                className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 px-2 py-1 bg-gradient-to-b from-[#1E1F25] to-[#121216] border-b border-[#34343C]"
-                dir="ltr"
-              >
-                <div className="flex items-center gap-1.5">
-                  {/* Mono / Legato Toggle */}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateEngineSetting('playMode', settings.playMode === 'mono' ? 'poly' : 'mono')
-                    }
-                    aria-pressed={settings.playMode === 'mono'}
-                    className={`h-7 px-2.5 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
-                      settings.playMode === 'mono'
-                        ? 'bg-gradient-to-b from-[#FDE047] via-[#E5A91A] to-[#9E6B09] border-[#FEF9C3] text-[#090704] shadow-[0_0_8px_rgba(245,196,67,0.45)]'
-                        : 'bg-[#0E0E12] border-[#3F404A] text-[#C8CBD3] hover:border-[#D4AF37]'
-                    }`}
-                  >
-                    {settings.playMode === 'mono' ? 'Mono / Legato' : 'Poly'}
-                  </button>
-
-                  {/* Portamento Quick Toggle + Live Glide Slider */}
-                  <div className="flex items-center gap-1.5 bg-[#0C0C10] border border-[#34353E] rounded px-2 h-7">
+            {/* Bottom Keyboard Dock (hidden when showKeys is false so 4x4 grid expands to 85%+ height!) */}
+            {showKeys && (
+              <div className="kronos-panel rounded-lg shrink-0 overflow-hidden">
+                <div
+                  className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 px-2 py-1 bg-gradient-to-b from-[#1E1F25] to-[#121216] border-b border-[#34343C]"
+                  dir="ltr"
+                >
+                  <div className="flex items-center gap-1.5">
+                    {/* Mono / Legato Toggle */}
                     <button
                       type="button"
-                      onClick={() => updateEngineSetting('glideMs', settings.glideMs > 0 ? 0 : 65)}
-                      className={`text-[11px] font-bold whitespace-nowrap cursor-pointer ${
-                        settings.glideMs > 0 ? 'text-[#F5D67A]' : 'text-[#9CA3AF]'
+                      onClick={() =>
+                        updateEngineSetting('playMode', settings.playMode === 'mono' ? 'poly' : 'mono')
+                      }
+                      aria-pressed={settings.playMode === 'mono'}
+                      className={`h-7 px-2.5 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                        settings.playMode === 'mono'
+                          ? 'bg-gradient-to-b from-[#FDE047] via-[#E5A91A] to-[#9E6B09] border-[#FEF9C3] text-[#090704] shadow-[0_0_8px_rgba(245,196,67,0.45)]'
+                          : 'bg-[#0E0E12] border-[#3F404A] text-[#C8CBD3] hover:border-[#D4AF37]'
                       }`}
                     >
-                      Portamento
+                      {settings.playMode === 'mono' ? t.monoLegato : t.poly}
                     </button>
-                    <input
-                      type="range"
-                      aria-label="Portamento Glide"
-                      min={0}
-                      max={300}
-                      step={5}
-                      value={Math.min(300, settings.glideMs)}
-                      onChange={(e) => updateEngineSetting('glideMs', Number(e.target.value))}
-                      className="juzi-slider w-16 sm:w-24"
-                    />
-                    <span className="font-mono text-[10px] text-[#E5C158] w-9 text-right">
-                      {settings.glideMs}ms
+
+                    {/* Portamento Quick Toggle + Live Glide Slider */}
+                    <div className="flex items-center gap-1.5 bg-[#0C0C10] border border-[#34353E] rounded px-2 h-7">
+                      <button
+                        type="button"
+                        onClick={() => updateEngineSetting('glideMs', settings.glideMs > 0 ? 0 : 65)}
+                        className={`text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                          settings.glideMs > 0 ? 'text-[#F5D67A]' : 'text-[#9CA3AF]'
+                        }`}
+                      >
+                        {t.portamento}
+                      </button>
+                      <input
+                        type="range"
+                        aria-label={t.portamento}
+                        min={0}
+                        max={300}
+                        step={5}
+                        value={Math.min(300, settings.glideMs)}
+                        onChange={(e) => updateEngineSetting('glideMs', Number(e.target.value))}
+                        className="juzi-slider w-16 sm:w-24"
+                      />
+                      <span className="font-mono text-[10px] text-[#E5C158] w-9 text-right">
+                        {settings.glideMs}ms
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Octave - / + Control */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[10px] font-bold text-[#9CA3AF] mr-0.5">{t.octaveShort}</span>
+                    <button
+                      type="button"
+                      aria-label={t.octaveMinusAria}
+                      disabled={settings.octaveShift <= -1}
+                      onClick={() =>
+                        updateEngineSetting(
+                          'octaveShift',
+                          Math.max(-1, settings.octaveShift - 1) as -1 | 0 | 1
+                        )
+                      }
+                      className="h-7 w-7 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="font-mono text-xs font-extrabold text-[#F5D67A] w-6 text-center">
+                      {settings.octaveShift > 0 ? `+${settings.octaveShift}` : settings.octaveShift}
                     </span>
+                    <button
+                      type="button"
+                      aria-label={t.octavePlusAria}
+                      disabled={settings.octaveShift >= 1}
+                      onClick={() =>
+                        updateEngineSetting(
+                          'octaveShift',
+                          Math.min(1, settings.octaveShift + 1) as -1 | 0 | 1
+                        )
+                      }
+                      className="h-7 w-7 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
-                {/* Octave - / + Control */}
-                <div className="flex items-center gap-1 shrink-0">
-                  <span className="text-[10px] font-mono font-bold text-[#9CA3AF] mr-0.5">OCT</span>
-                  <button
-                    type="button"
-                    aria-label="Octave -"
-                    disabled={settings.octaveShift <= -1}
-                    onClick={() =>
-                      updateEngineSetting(
-                        'octaveShift',
-                        Math.max(-1, settings.octaveShift - 1) as -1 | 0 | 1
-                      )
-                    }
-                    className="h-7 w-7 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <span className="font-mono text-xs font-extrabold text-[#F5D67A] w-6 text-center">
-                    {settings.octaveShift > 0 ? `+${settings.octaveShift}` : settings.octaveShift}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Octave +"
-                    disabled={settings.octaveShift >= 1}
-                    onClick={() =>
-                      updateEngineSetting(
-                        'octaveShift',
-                        Math.min(1, settings.octaveShift + 1) as -1 | 0 | 1
-                      )
-                    }
-                    className="h-7 w-7 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <LiveKeyboard
+                  baseMidi={48}
+                  numKeys={25}
+                  activeNotes={activeNotes}
+                  tashreeqCents={tashreeqCents}
+                  disabled={!activeInst}
+                  onNoteOn={handleNoteOn}
+                  onNoteOff={handleNoteOff}
+                />
               </div>
-
-              <LiveKeyboard
-                baseMidi={48}
-                numKeys={25}
-                activeNotes={activeNotes}
-                tashreeqCents={tashreeqCents}
-                disabled={!activeInst}
-                onNoteOn={handleNoteOn}
-                onNoteOff={handleNoteOff}
-              />
-            </div>
+            )}
           </div>
         )}
 
@@ -918,15 +1160,15 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <h1 className="text-base sm:text-lg font-extrabold text-[#F5D67A] flex items-center gap-2">
                 <SlidersHorizontal className="w-4 h-4 text-[#F59E0B]" />
-                <span>المؤثرات والتحكم بالصوت (FX)</span>
+                <span>{t.fxTitle}</span>
               </h1>
               <button
                 type="button"
                 onClick={() => setView('live')}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#5D491F] bg-[#19140A] text-[#F5D67A] hover:border-[#F59E0B] text-xs font-bold cursor-pointer"
               >
-                <ArrowRight className="w-3.5 h-3.5" />
-                <span>العودة للعزف الحي</span>
+                {isRtl ? <ArrowRight className="w-3.5 h-3.5" /> : <ArrowLeft className="w-3.5 h-3.5" />}
+                <span>{t.backToLive}</span>
               </button>
             </div>
 
@@ -935,11 +1177,11 @@ export default function App() {
               <div className="md:col-span-6 flex flex-col gap-1 min-w-0">
                 <div className="text-[11px] font-mono text-[#D4AF37]">
                   {activeInst
-                    ? `${isPreviewMode ? 'PREVIEW' : `PROG ${String(activeInst.programNumber).padStart(3, '0')}`} · ${activeInst.zones.length} ZONES`
-                    : 'NO SAMPLE LOADED'}
+                    ? `${isPreviewMode ? t.previewTag : t.progTag(String(activeInst.programNumber).padStart(3, '0'))} · ${t.zonesUpper(activeInst.zones.length)}`
+                    : t.noSampleLoaded}
                 </div>
                 <div className="text-xl sm:text-2xl font-extrabold text-[#FBE59E] truncate">
-                  {activeInst ? activeInst.name : 'لا يوجد صوت محمّل'}
+                  {activeInst ? activeInst.name : t.noSoundLoadedTitle}
                 </div>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-[#C8BE9F]" dir="ltr">
                   <span>NOTE <strong className="text-[#F8E29B]">{telemetry.activeNoteName}</strong></span>
@@ -956,7 +1198,11 @@ export default function App() {
                   {telemetry.activeZoneLoop && <span className="text-[#D4AF37]">LOOP</span>}
                 </div>
               </div>
-              <div className="md:col-span-6 md:border-r border-[#211C13] md:pr-4">
+              <div
+                className={`md:col-span-6 border-[#211C13] ${
+                  isRtl ? 'md:border-r md:pr-4' : 'md:border-l md:pl-4'
+                }`}
+              >
                 <VUMeterCanvas engine={engine} />
               </div>
             </div>
@@ -965,7 +1211,7 @@ export default function App() {
             <div className="chassis-surface rounded-lg border border-[#3E3219] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <label className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Volume</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.volume}</span>
                   <span className="font-mono text-[#F5D67A]">{Math.round(masterVolume * 100)}%</span>
                 </div>
                 <input
@@ -990,7 +1236,7 @@ export default function App() {
 
               <label className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Filter (Velocity)</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.filterVelocity}</span>
                   <span className="font-mono text-[#F5D67A]">{Math.round(settings.filterBrightness * 100)}%</span>
                 </div>
                 <input
@@ -1006,7 +1252,7 @@ export default function App() {
 
               <label className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Reverb</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.reverb}</span>
                   <span className="font-mono text-[#F5D67A]">{Math.round(settings.reverbMix * 100)}%</span>
                 </div>
                 <input
@@ -1022,7 +1268,7 @@ export default function App() {
 
               <label className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Chorus</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.chorus}</span>
                   <span className="font-mono text-[#F5D67A]">{Math.round(settings.chorusMix * 100)}%</span>
                 </div>
                 <input
@@ -1038,7 +1284,7 @@ export default function App() {
 
               <label className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Attack</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.attack}</span>
                   <span className="font-mono text-[#F5D67A]">{settings.attackMs}ms</span>
                 </div>
                 <input
@@ -1054,7 +1300,7 @@ export default function App() {
 
               <label className="flex flex-col gap-1.5">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Release</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.release}</span>
                   <span className="font-mono text-[#F5D67A]">{settings.releaseMs}ms</span>
                 </div>
                 <input
@@ -1070,7 +1316,7 @@ export default function App() {
 
               <label className="flex flex-col gap-1.5 sm:col-span-2">
                 <div className="flex justify-between text-xs">
-                  <span className="text-[#CFC6A8] font-bold">Glide (Portamento)</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.glidePortamento}</span>
                   <span className="font-mono text-[#F5D67A]">{settings.glideMs}ms</span>
                 </div>
                 <input
@@ -1096,7 +1342,7 @@ export default function App() {
                       settings.playMode === 'mono' ? 'bg-[#D4AF37] text-[#09090B]' : 'text-[#A89E84]'
                     }`}
                   >
-                    Mono/Legato
+                    {t.monoLegato}
                   </button>
                   <button
                     type="button"
@@ -1105,7 +1351,7 @@ export default function App() {
                       settings.playMode === 'poly' ? 'bg-[#D4AF37] text-[#09090B]' : 'text-[#A89E84]'
                     }`}
                   >
-                    Poly
+                    {t.poly}
                   </button>
                 </div>
 
@@ -1113,17 +1359,17 @@ export default function App() {
                   type="button"
                   onClick={() => updateEngineSetting('warmEqEnabled', !settings.warmEqEnabled)}
                   aria-pressed={settings.warmEqEnabled}
-                  className={`px-3 py-1.5 text-xs font-mono font-bold rounded-md border cursor-pointer whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-bold rounded-md border cursor-pointer whitespace-nowrap ${
                     settings.warmEqEnabled
                       ? 'bg-[#2C230D] border-[#D4AF37] text-[#F5D67A]'
                       : 'bg-[#09090C] border-[#342C1B] text-[#7D745F]'
                   }`}
                 >
-                  Warm EQ {settings.warmEqEnabled ? 'ON' : 'OFF'}
+                  {settings.warmEqEnabled ? t.warmEqOn : t.warmEqOff}
                 </button>
 
                 <div className="flex items-center gap-1 rounded-md border border-[#342C1B] bg-[#09090C] p-0.5" dir="ltr">
-                  <span className="text-[11px] text-[#8C8269] px-1.5 font-mono">OCT</span>
+                  <span className="text-[11px] text-[#8C8269] px-1.5 font-mono">{t.octaveShort}</span>
                   {([-1, 0, 1] as const).map((oct) => (
                     <button
                       key={oct}
@@ -1139,7 +1385,7 @@ export default function App() {
                 </div>
 
                 <select
-                  aria-label="مدى البند"
+                  aria-label={t.pitchBendAria}
                   value={settings.pitchBendRange}
                   onChange={(e) =>
                     updateEngineSetting('pitchBendRange', Number(e.target.value) as 2 | 5 | 7 | 12)
@@ -1161,7 +1407,7 @@ export default function App() {
                     className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md bg-gradient-to-b from-[#DFBD56] to-[#9E7A1B] border border-[#F8E29B] text-[#09090B] cursor-pointer"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    <span>حفظ</span>
+                    <span>{t.saveBtn}</span>
                   </button>
                 )}
                 <button
@@ -1170,7 +1416,7 @@ export default function App() {
                   className="flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md border border-[#5E2820] text-[#F09A8E] hover:bg-[#23100E] cursor-pointer"
                 >
                   <Square className="w-3.5 h-3.5" />
-                  <span>Panic</span>
+                  <span>{t.panicBtn}</span>
                 </button>
               </div>
             </div>
@@ -1180,23 +1426,23 @@ export default function App() {
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-extrabold text-[#F5D67A]">
                   <Layers className="w-4 h-4 text-[#F59E0B]" />
-                  <span>دمج طبقة صوتية ثانية (Dual Layer)</span>
+                  <span>{t.dualLayerTitle}</span>
                 </div>
                 <span className="font-mono text-xs text-[#9E947A]">
-                  {settings.layerInstrumentId ? 'مفعّلة' : 'مغلقة'}
+                  {settings.layerInstrumentId ? t.dualLayerOn : t.dualLayerOff}
                 </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
                 <label className="md:col-span-7 flex flex-col gap-1 text-xs">
-                  <span className="text-[#CFC6A8] font-bold">الصوت الثانوي (Layer Sound)</span>
+                  <span className="text-[#CFC6A8] font-bold">{t.secondarySound}</span>
                   <select
-                    aria-label="الصوت الثانوي"
+                    aria-label={t.secondarySound}
                     value={settings.layerInstrumentId || ''}
                     onChange={(e) => void handleSelectLayerInstrument(e.target.value || null)}
                     className="bg-[#09090C] border border-[#382F1C] rounded-md px-3 py-2 text-xs sm:text-sm font-bold text-[#F5E6B8] focus:outline-none focus:border-[#D4AF37]"
                   >
-                    <option value="">بدون طبقة ثانية</option>
+                    <option value="">{t.secondarySoundNone}</option>
                     {instruments
                       .filter((i) => i.id !== activeInstrumentId)
                       .map((i) => (
@@ -1209,7 +1455,7 @@ export default function App() {
 
                 <label className="md:col-span-5 flex flex-col gap-1.5 text-xs">
                   <div className="flex justify-between">
-                    <span className="text-[#CFC6A8] font-bold">Layer Volume</span>
+                    <span className="text-[#CFC6A8] font-bold">{t.layerVolume}</span>
                     <span className="font-mono text-[#F5D67A]">
                       {Math.round((settings.layerVolume ?? 0.65) * 100)}%
                     </span>
@@ -1236,8 +1482,8 @@ export default function App() {
               <div className="flex items-center gap-2.5 text-xs">
                 <Usb className={`w-4 h-4 ${midiState.connected ? 'text-[#F59E0B]' : 'text-[#6A6250]'}`} />
                 <div>
-                  <div className="font-bold text-[#F2EFE7]">{midiState.lastMessage}</div>
-                  {midiState.error && <div className="text-[11px] text-[#F4A599]">{midiState.error}</div>}
+                  <div className="font-bold text-[#F2EFE7]">{localizedMidiStatus}</div>
+                  {midiState.error && <div className="text-[11px] text-[#F4A599]">{t.midiError}</div>}
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -1247,7 +1493,7 @@ export default function App() {
                     onChange={(e) => midiRef.current?.setSelectedInput(e.target.value)}
                     className="bg-[#09090C] border border-[#342C1B] rounded-md px-2 py-1 text-xs text-[#F3D37A]"
                   >
-                    <option value="all">كل الأجهزة ({midiState.inputs.length})</option>
+                    <option value="all">{t.allDevices(midiState.inputs.length)}</option>
                     {midiState.inputs.map((inp) => (
                       <option key={inp.id} value={inp.id}>
                         {inp.name}
@@ -1261,22 +1507,22 @@ export default function App() {
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#5D491F] bg-[#161209] text-[#F3D37A] hover:border-[#D4AF37] text-xs font-bold cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>إعادة اتصال MIDI</span>
+                  <span>{t.reconnectMidi}</span>
                 </button>
               </div>
             </div>
 
-            {/* App Version & Safe Cache Update (Preserves IndexedDB permanently) */}
+            {/* App Version & Real GitHub version.json Update Checker (Preserves IndexedDB permanently) */}
             <div className="chassis-surface rounded-lg border border-[#2B2417] p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-col gap-0.5 text-xs">
                 <span className="font-bold text-[#F2EFE7]">
-                  إصدار التطبيق:{' '}
+                  {t.appVersionLabel}{' '}
                   <span className="font-mono text-[#F5D67A]" dir="ltr">
-                    {APP_VERSION}
+                    v{APP_VERSION}
                   </span>
                 </span>
                 <span className="text-[11px] text-[#9E947A]">
-                  قاعدة بيانات الأصوات (IndexedDB) مستقلة وآمنة ولن تُمسح عند التحديث.
+                  {t.indexedDbSafeNote}
                 </span>
               </div>
               <button
@@ -1286,7 +1532,7 @@ export default function App() {
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-[#6E5620] bg-[#17130A] hover:border-[#F5D67A] disabled:opacity-50 text-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${updateBusy ? 'animate-spin' : ''}`} />
-                <span>فحص التحديثات</span>
+                <span>{updateBusy ? t.checkingUpdates : t.checkUpdates}</span>
               </button>
             </div>
           </section>
@@ -1333,6 +1579,80 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Sleek Black & Gold Update Available Modal */}
+      {updateModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setUpdateModal(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-[#D4AF37] bg-gradient-to-b from-[#171510] to-[#09090B] p-5 text-[#F2EFE7] shadow-[0_16px_48px_rgba(0,0,0,0.92)] flex flex-col gap-4"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.updateAvailableTitle}
+          >
+            <div className="flex items-center justify-between border-b border-[#342C1B] pb-3">
+              <div className="flex items-center gap-2 text-[#F5D67A]">
+                <Download className="w-5 h-5 text-[#F59E0B]" />
+                <h2 className="text-base font-extrabold">{t.updateAvailableTitle}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUpdateModal(null)}
+                aria-label={t.closeBtn}
+                className="p-1 text-[#9E947A] hover:text-[#F5D67A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-md border border-[#2B2417] bg-[#0B0B0F] p-2.5">
+                <div className="text-[#9E947A] mb-0.5">{t.updateCurrentLabel}</div>
+                <div className="font-mono font-bold text-[#CFC6A8]" dir="ltr">
+                  v{APP_VERSION}
+                </div>
+              </div>
+              <div className="rounded-md border border-[#7D6324] bg-[#1A1508] p-2.5">
+                <div className="text-[#F5D67A] mb-0.5">{t.updateLatestLabel}</div>
+                <div className="font-mono font-extrabold text-[#FEF08A]" dir="ltr">
+                  v{updateModal.version.replace(/^v/i, '')}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-[#2B2417] bg-[#0B0B0F] p-3 text-xs">
+              <div className="font-bold text-[#D4AF37] mb-1">{t.updateNotesLabel}</div>
+              <p className="text-[#E8E2CF] leading-relaxed">
+                {lang === 'en'
+                  ? updateModal.notesEn || updateModal.notes || ''
+                  : updateModal.notes || updateModal.notesEn || ''}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <a
+                href={updateModal.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-gradient-to-b from-[#FEF08A] via-[#E5A91A] to-[#9E6B09] border border-[#FFFBEB] text-[#090704] text-sm font-extrabold hover:brightness-110 transition-all"
+              >
+                <Download className="w-4 h-4" />
+                <span>{t.downloadUpdateNow}</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setUpdateModal(null)}
+                className="h-10 px-4 rounded-lg border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] text-[#E5E7EB] text-xs font-bold cursor-pointer"
+              >
+                {t.closeBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <OfflineBadge />
     </div>

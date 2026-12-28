@@ -1,5 +1,6 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
+import { useI18n } from '../i18n/translations';
 
 interface TashreeqPanelProps {
   tashreeqCents: number[];
@@ -36,6 +37,7 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
   onResetAll,
   compact = false,
 }) => {
+  const { t } = useI18n();
   const activeCount = tashreeqCents.reduce((acc, v) => (v !== 0 ? acc + 1 : acc), 0);
   const heightCls = compact
     ? 'h-[38px] sm:h-[42px] landscape:h-[38px]'
@@ -46,7 +48,7 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
       className={`${
         compact ? 'px-1.5 py-1 bg-[#0A0A0E] border border-[#3B3831] rounded-md' : 'kronos-panel rounded-lg px-2 py-1.5'
       } flex items-center gap-1.5 shrink-0`}
-      aria-label="علبة التشريق"
+      aria-label={t.tashreeqAria}
     >
       {/* 1-Octave Mini Piano (7 white + 5 black) */}
       <div className={`relative flex-1 min-w-[168px] ${heightCls} select-none touch-manipulation`} dir="ltr">
@@ -103,7 +105,7 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
         type="button"
         onClick={onResetAll}
         disabled={activeCount === 0}
-        title="تصفير التشريق"
+        title={t.tashreeqResetTitle}
         className={`shrink-0 ${heightCls} ${
           compact ? 'px-2' : 'px-3'
         } rounded border flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
@@ -113,7 +115,9 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
         }`}
       >
         <RotateCcw className={compact ? 'w-3 h-3' : 'w-4 h-4'} />
-        <span className={`${compact ? 'text-[9px]' : 'text-[10px]'} font-extrabold leading-none`}>Reset</span>
+        <span className={`${compact ? 'text-[9px]' : 'text-[10px]'} font-extrabold leading-none`}>
+          {t.tashreeqReset}
+        </span>
       </button>
     </div>
   );
