@@ -105,9 +105,21 @@ export interface Translations {
   toastLayerEnabled: (name: string) => string;
   toastLayerFailed: string;
   toastPackExported: (instCount: number, sampleCount: number) => string;
+  toastPackShared: (instCount: number, sampleCount: number) => string;
   toastPackExportFailed: string;
   toastPackImported: (instCount: number, sampleCount: number) => string;
   toastPackImportFailed: string;
+  renameSoundTitle: string;
+  renameSoundLabel: string;
+  renameSoundPlaceholder: string;
+  renameSoundBtn: string;
+  renameSoundSavedToast: (name: string) => string;
+  renameSoundEmptyErr: string;
+  cancelBtn: string;
+  exportSetTopBtn: string;
+  exportSetTopTitle: string;
+  exportSetShareTitle: string;
+  exportSetShareText: (instCount: number) => string;
   toastLoadFailed: string;
   toastReadyToPlay: (name: string, zones: number) => string;
   toastSavingPermanent: (name: string) => string;
@@ -287,9 +299,21 @@ const AR: Translations = {
   toastLayerEnabled: (name) => `تم تفعيل الطبقة الثانية: «${name}»`,
   toastLayerFailed: 'تعذر تحميل الطبقة الثانية.',
   toastPackExported: (ic, sc) => `تم تصدير السيت الكامل (${ic} صوت · ${sc} عينة)`,
+  toastPackShared: (ic, sc) => `جاهز للمشاركة (${ic} صوت · ${sc} عينة)`,
   toastPackExportFailed: 'فشل تصدير السيت الكامل.',
   toastPackImported: (ic, sc) => `تم استيراد السيت بنجاح (${ic} صوت · ${sc} عينة)`,
   toastPackImportFailed: 'فشل استيراد ملف السيت.',
+  renameSoundTitle: 'تغيير اسم الصوت',
+  renameSoundLabel: 'الاسم الجديد للصوت',
+  renameSoundPlaceholder: 'اكتب اسم الصوت الجديد...',
+  renameSoundBtn: 'تغيير الاسم',
+  renameSoundSavedToast: (name) => `تم تغيير اسم الصوت إلى «${name}»`,
+  renameSoundEmptyErr: 'يرجى إدخال اسم صالح للصوت.',
+  cancelBtn: 'إلغاء',
+  exportSetTopBtn: 'تصدير السيت',
+  exportSetTopTitle: 'تصدير ومشاركة السيت الكامل لصديق (.jzpack)',
+  exportSetShareTitle: 'سيت أصوات Juzisound TSS-2',
+  exportSetShareText: (c) => `سيت أصوات كامل يحتوي على ${c} صوت مع الألوان والإعدادات`,
   toastLoadFailed: 'تعذر تحميل الصوت من المكتبة المحلية.',
   toastReadyToPlay: (name, zones) => `جاهز للعزف: «${name}» (${zones} عينة)`,
   toastSavingPermanent: (name) => `حفظ دائم داخل المكتبة: ${name}...`,
@@ -334,8 +358,8 @@ const AR: Translations = {
   },
 
   libraryTitle: 'مكتبتي الحية',
-  exportPackBtn: 'تصدير سيتي الكامل',
-  importPackBtn: 'استيراد سيت جاهز',
+  exportPackBtn: 'تصدير السيت لصديق',
+  importPackBtn: 'استيراد سيت',
   libraryEmptyLine1: 'لا توجد أصوات محفوظة في المكتبة المحلية بعد.',
   libraryEmptyLine2Before: 'انتقل إلى ',
   libraryEmptyLine2Highlight: 'متصفح السيتات والملفات',
@@ -472,9 +496,21 @@ const EN: Translations = {
   toastLayerEnabled: (name) => `Dual layer enabled: "${name}"`,
   toastLayerFailed: 'Could not load secondary layer.',
   toastPackExported: (ic, sc) => `Exported full sound pack (${ic} sounds · ${sc} samples)`,
+  toastPackShared: (ic, sc) => `Ready to share (${ic} sounds · ${sc} samples)`,
   toastPackExportFailed: 'Failed to export sound pack.',
   toastPackImported: (ic, sc) => `Imported sound pack (${ic} sounds · ${sc} samples)`,
   toastPackImportFailed: 'Failed to import sound pack file.',
+  renameSoundTitle: 'Rename Sound',
+  renameSoundLabel: 'New Sound Name',
+  renameSoundPlaceholder: 'Enter a new name...',
+  renameSoundBtn: 'Rename Sound',
+  renameSoundSavedToast: (name) => `Renamed sound to "${name}"`,
+  renameSoundEmptyErr: 'Please enter a valid sound name.',
+  cancelBtn: 'Cancel',
+  exportSetTopBtn: 'Export Set',
+  exportSetTopTitle: 'Export & share full sound pack (.jzpack)',
+  exportSetShareTitle: 'Juzisound TSS-2 Sound Pack',
+  exportSetShareText: (c) => `Complete sound pack with ${c} sounds, colors & FX settings`,
   toastLoadFailed: 'Could not load sound from local library.',
   toastReadyToPlay: (name, zones) => `Ready to play: "${name}" (${zones} samples)`,
   toastSavingPermanent: (name) => `Saving permanently to library: ${name}...`,
@@ -519,8 +555,8 @@ const EN: Translations = {
   },
 
   libraryTitle: 'Saved Live Library',
-  exportPackBtn: 'Export My Full Set',
-  importPackBtn: 'Import Sound Pack',
+  exportPackBtn: 'Export Set',
+  importPackBtn: 'Import Set',
   libraryEmptyLine1: 'No sounds are saved in your local library yet.',
   libraryEmptyLine2Before: 'Open ',
   libraryEmptyLine2Highlight: 'Sets & Files Browser',

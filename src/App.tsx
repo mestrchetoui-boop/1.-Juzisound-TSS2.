@@ -12,6 +12,8 @@ import {
   Minimize2,
   Minus,
   Music2,
+  Package,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -149,6 +151,9 @@ export default function App() {
   const [packBusy, setPackBusy] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateModal, setUpdateModal] = useState<RemoteVersionInfo | null>(null);
+  const [renameTarget, setRenameTarget] = useState<SavedInstrument | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   const [telemetry, setTelemetry] = useState<VoiceTelemetry>(() => engine.getTelemetry());
   const [midiState, setMidiState] = useState<MidiState>({
@@ -217,7 +222,10 @@ export default function App() {
     document.addEventListener('webkitfullscreenchange', syncFs);
     syncFs();
 
-    // Auto-enter fullscreen on first touch/click on mobile/web browsers
+    // Auto-enter fullscreen on first touch/click ONLY on mobile web browsers (never inside native Capacitor)
+    const isNativeCapacitor = Boolean(
+      (window as Window & { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.()
+    );
     const onFirstGesture = () => {
       void enterImmersiveFullscreen();
       window.removeEventListener('pointerdown', onFirstGesture);
@@ -225,7 +233,7 @@ export default function App() {
     const isStandalone =
       window.matchMedia?.('(display-mode: fullscreen)').matches ||
       window.matchMedia?.('(display-mode: standalone)').matches;
-    if (!isStandalone) {
+    if (!isStandalone && !isNativeCapacitor) {
       window.addEventListener('pointerdown', onFirstGesture, { passive: true });
     }
 
@@ -529,10 +537,37 @@ export default function App() {
     try {
       const { blob, instrumentCount, sampleCount } = await exportSoundPackBlob();
       const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `Juzisound-Set-${dateStr}.jzpack`;
+      const packFile = new File([blob], filename, { type: 'application/octet-stream' });
+
+      // Prefer native iOS / Android Share Sheet (WhatsApp, Telegram, AirDrop, Save to Files)
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [packFile] })
+      ) {
+        try {
+          await navigator.share({
+            files: [packFile],
+            title: t.exportSetShareTitle,
+            text: t.exportSetShareText(instrumentCount),
+          });
+          showToast(t.toastPackShared(instrumentCount, sampleCount));
+          return;
+        } catch (shareErr) {
+          // User cancelled share sheet — stay silent without error
+          if (shareErr instanceof DOMException && shareErr.name === 'AbortError') {
+            return;
+          }
+          // Otherwise fall through to direct file download
+        }
+      }
+
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Juzisound-Set-${dateStr}.jzpack`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -543,6 +578,32 @@ export default function App() {
     } finally {
       setPackBusy(false);
     }
+  };
+
+  const openRenameModal = useCallback((inst: SavedInstrument) => {
+    setRenameTarget(inst);
+    setRenameDraft(inst.name);
+    setRenameError(null);
+  }, []);
+
+  const handleSaveRename = async () => {
+    if (!renameTarget) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) {
+      setRenameError(t.renameSoundEmptyErr);
+      return;
+    }
+    const updated: SavedInstrument = { ...renameTarget, name: trimmed };
+    if (isPreviewMode && loadedInstrument?.instrument.id === renameTarget.id) {
+      const nextLoaded: LoadedInstrument = { ...loadedInstrument, instrument: updated };
+      setLoadedInstrument(nextLoaded);
+      engine.setLoadedInstrument(nextLoaded);
+    } else {
+      await handleUpdateInstrument(updated);
+    }
+    setRenameTarget(null);
+    setRenameError(null);
+    showToast(t.renameSoundSavedToast(trimmed));
   };
 
   const handleImportSoundPack = async (file: File) => {
@@ -859,6 +920,18 @@ export default function App() {
               </span>
             </button>
 
+            {activeInst && (
+              <button
+                type="button"
+                onClick={() => openRenameModal(activeInst)}
+                title={t.renameSoundBtn}
+                aria-label={t.renameSoundBtn}
+                className="w-6 h-6 rounded flex items-center justify-center border border-[#5D491F] bg-[#1A1508] hover:border-[#F5D67A] text-[#F5D67A] shrink-0 cursor-pointer transition-colors"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+            )}
+
             <div className="hidden sm:block shrink-0">
               <VUMeterCanvas engine={engine} compact />
             </div>
@@ -996,6 +1069,19 @@ export default function App() {
               <span className="hidden 2xl:inline">{t.libraryBtn(instruments.length)}</span>
             </button>
 
+            {/* Prominent Export / Share Full Set Button */}
+            <button
+              type="button"
+              disabled={packBusy || instruments.length === 0}
+              onClick={() => void handleExportSoundPack()}
+              title={t.exportSetTopTitle}
+              aria-label={t.exportSetTopTitle}
+              className="flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border border-[#D4AF37] bg-gradient-to-b from-[#2E240E] to-[#171207] hover:brightness-115 disabled:opacity-40 text-[#FEF08A] text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all shrink-0"
+            >
+              <Package className="w-3.5 h-3.5 shrink-0 text-[#FBBF24]" />
+              <span className="hidden sm:inline">{t.exportSetTopBtn}</span>
+            </button>
+
             <div className="hidden 2xl:flex">
               <PWAInstallButton />
             </div>
@@ -1050,6 +1136,7 @@ export default function App() {
               onResetTashreeq={handleResetTashreeq}
               onSelectInstrument={(id) => void selectSavedInstrument(id)}
               onSetSlotColor={(inst, color) => void handleSetSlotColor(inst, color)}
+              onRenameInstrument={openRenameModal}
             />
 
             {/* Bottom Keyboard Dock (hidden when showKeys is false so 4x4 grid expands to 85%+ height!) */}
@@ -1575,10 +1662,81 @@ export default function App() {
             onSwapZoneEndianness={handleSwapZoneEndianness}
             onExportPack={handleExportSoundPack}
             onImportPack={handleImportSoundPack}
+            onRenameInstrument={openRenameModal}
             packBusy={packBusy}
           />
         )}
       </main>
+
+      {/* Sleek Black & Gold Rename Sound Modal */}
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setRenameTarget(null)}
+        >
+          <form
+            className="w-full max-w-sm rounded-xl border border-[#D4AF37] bg-gradient-to-b from-[#171510] to-[#09090B] p-5 text-[#F2EFE7] shadow-[0_16px_48px_rgba(0,0,0,0.92)] flex flex-col gap-3.5"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveRename();
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.renameSoundTitle}
+          >
+            <div className="flex items-center justify-between border-b border-[#342C1B] pb-2.5">
+              <div className="flex items-center gap-2 text-[#F5D67A]">
+                <Pencil className="w-4 h-4 text-[#F59E0B]" />
+                <h2 className="text-base font-extrabold">{t.renameSoundTitle}</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                aria-label={t.closeBtn}
+                className="p-1 text-[#9E947A] hover:text-[#F5D67A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="flex flex-col gap-1.5 text-xs">
+              <span className="font-bold text-[#CFC6A8]">{t.renameSoundLabel}</span>
+              <input
+                type="text"
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => {
+                  setRenameDraft(e.target.value);
+                  if (renameError) setRenameError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setRenameTarget(null);
+                }}
+                placeholder={t.renameSoundPlaceholder}
+                className="w-full rounded-lg border border-[#5D491F] bg-[#09090C] px-3 py-2.5 text-sm font-bold text-white placeholder-[#6E6652] focus:outline-none focus:border-[#FBBF24]"
+              />
+              {renameError && <span className="text-[11px] text-[#F4A599]">{renameError}</span>}
+            </label>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                className="flex-1 h-10 px-4 rounded-lg bg-gradient-to-b from-[#FEF08A] via-[#E5A91A] to-[#9E6B09] border border-[#FFFBEB] text-[#090704] text-sm font-extrabold hover:brightness-110 transition-all cursor-pointer"
+              >
+                {t.saveBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="h-10 px-4 rounded-lg border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] text-[#E5E7EB] text-xs font-bold cursor-pointer"
+              >
+                {t.cancelBtn}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Sleek Black & Gold Update Available Modal */}
       {updateModal && (

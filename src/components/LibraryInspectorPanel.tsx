@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Download,
   HardDrive,
+  Pencil,
   Play,
   Trash2,
   Upload,
@@ -25,6 +26,7 @@ interface LibraryInspectorPanelProps {
   onSwapZoneEndianness: (instrument: SavedInstrument, zone: ZoneMetadata) => Promise<void>;
   onExportPack: () => Promise<void>;
   onImportPack: (file: File) => Promise<void>;
+  onRenameInstrument: (inst: SavedInstrument) => void;
   packBusy?: boolean;
 }
 
@@ -49,6 +51,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
   onSwapZoneEndianness,
   onExportPack,
   onImportPack,
+  onRenameInstrument,
   packBusy = false,
 }) => {
   const { t, isRtl } = useI18n();
@@ -231,6 +234,15 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                   </button>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onRenameInstrument(inst)}
+                      title={t.renameSoundBtn}
+                      aria-label={t.renameSoundBtn}
+                      className="p-2 rounded border border-[#352C1B] text-[#E5C158] hover:border-[#D4AF37] cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onSelectInstrument(inst.id, true)}

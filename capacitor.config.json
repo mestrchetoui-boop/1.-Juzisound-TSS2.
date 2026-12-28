@@ -5,7 +5,8 @@
   "backgroundColor": "#08080A",
   "server": {
     "androidScheme": "https",
-    "iosScheme": "capacitor"
+    "iosScheme": "capacitor",
+    "allowNavigation": []
   },
   "android": {
     "backgroundColor": "#08080A",

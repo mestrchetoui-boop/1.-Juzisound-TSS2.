@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Palette } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Palette, Pencil } from 'lucide-react';
 import { useI18n } from '../i18n/translations';
 import type { KronosSlotColor, SavedInstrument } from '../types/sampler';
 import { TashreeqPanel } from './TashreeqPanel';
@@ -123,6 +123,7 @@ interface QuickKeypadProps {
   onResetTashreeq: () => void;
   onSelectInstrument: (id: string) => void;
   onSetSlotColor: (inst: SavedInstrument, color: KronosSlotColor) => void;
+  onRenameInstrument: (inst: SavedInstrument) => void;
 }
 
 /**
@@ -141,6 +142,7 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
   onResetTashreeq,
   onSelectInstrument,
   onSetSlotColor,
+  onRenameInstrument,
 }) => {
   const { t, isRtl } = useI18n();
   const [bankIndex, setBankIndex] = useState(0);
@@ -366,19 +368,34 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
                   </span>
                 </button>
 
-                {/* Tiny Per-Slot Color Picker Trigger */}
-                <button
-                  type="button"
-                  aria-label={t.changeSlotColorAria(slotStr)}
-                  title={t.changeSlotColorTitle}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setPaletteSlot((cur) => (cur === localSlot ? null : localSlot));
-                  }}
-                  className="absolute top-1 right-1.5 z-20 w-5 h-5 rounded flex items-center justify-center bg-black/35 hover:bg-black/70 border border-white/30 text-white/90 cursor-pointer transition-colors"
-                >
-                  <Palette className="w-3 h-3" />
-                </button>
+                {/* Tiny Per-Slot Rename & Color Picker Triggers */}
+                <div className="absolute top-1 right-1.5 z-20 flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={t.renameSoundBtn}
+                    title={t.renameSoundBtn}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPaletteSlot(null);
+                      onRenameInstrument(inst);
+                    }}
+                    className="w-5 h-5 rounded flex items-center justify-center bg-black/35 hover:bg-black/70 border border-white/30 text-white/90 cursor-pointer transition-colors"
+                  >
+                    <Pencil className="w-2.5 h-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.changeSlotColorAria(slotStr)}
+                    title={t.changeSlotColorTitle}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPaletteSlot((cur) => (cur === localSlot ? null : localSlot));
+                    }}
+                    className="w-5 h-5 rounded flex items-center justify-center bg-black/35 hover:bg-black/70 border border-white/30 text-white/90 cursor-pointer transition-colors"
+                  >
+                    <Palette className="w-3 h-3" />
+                  </button>
+                </div>
 
                 {/* 9-Color Floating Picker Popover */}
                 {isPaletteOpen && (

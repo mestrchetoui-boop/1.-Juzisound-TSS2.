@@ -104,6 +104,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler {
         if let wv = findWebView() {
             wv.backgroundColor = bg
             wv.isOpaque = false
+            wv.allowsBackForwardNavigationGestures = false
+            wv.allowsLinkPreview = false
             wv.scrollView.backgroundColor = bg
             wv.scrollView.contentInsetAdjustmentBehavior = .never
             wv.scrollView.bounces = false
