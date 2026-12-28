@@ -8,10 +8,14 @@ import type {
 } from '../types/sampler';
 import { ensureValidKeyZones } from './korgParser';
 
+// PERMANENT STORAGE SCHEMA: Never rename DB_NAME or perform destructive upgrades
+// so customer libraries, slot colors, and FX settings remain intact across all app updates.
 const DB_NAME = 'juzisound_tss2_db';
 const DB_VERSION = 1;
 const STORE_INSTRUMENTS = 'instruments';
 const STORE_SAMPLES = 'samples';
+const PACK_MAGIC = 'JZPK';
+const PACK_VERSION = 1;
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -293,6 +297,8 @@ export async function loadInstrumentForPlayback(
       playMode: rawInst.settings?.playMode ?? 'mono',
       octaveShift: rawInst.settings?.octaveShift ?? 0,
       pitchBendRange: rawInst.settings?.pitchBendRange ?? 2,
+      layerInstrumentId: rawInst.settings?.layerInstrumentId ?? null,
+      layerVolume: rawInst.settings?.layerVolume ?? 0.65,
     },
     zones: ensureValidKeyZones(
       (rawInst.zones || []).map((z) => ({
@@ -368,4 +374,186 @@ export async function getStorageUsage(): Promise<{ usage: number; quota: number 
     }
   }
   return null;
+}
+
+interface PackSampleManifest {
+  id: string;
+  instrumentId: string;
+  sampleRate: number;
+  channels: 1 | 2;
+  numFrames: number;
+  byteOffset: number;
+  byteLength: number;
+}
+
+interface PackManifest {
+  app: string;
+  formatVersion: number;
+  exportedAt: number;
+  instruments: SavedInstrument[];
+  samples: PackSampleManifest[];
+}
+
+/**
+ * Exports all saved instruments (including slotColor, FX settings, Dual Layer links,
+ * and key/velocity zones) plus lossless Int16 PCM sample buffers into one binary .jzpack Blob.
+ */
+export async function exportSoundPackBlob(): Promise<{
+  blob: Blob;
+  instrumentCount: number;
+  sampleCount: number;
+}> {
+  const db = await openDB();
+  const { instruments, sampleRecords } = await new Promise<{
+    instruments: SavedInstrument[];
+    sampleRecords: StoredSampleRecord[];
+  }>((resolve, reject) => {
+    const tx = db.transaction([STORE_INSTRUMENTS, STORE_SAMPLES], 'readonly');
+    let insts: SavedInstrument[] = [];
+    let smps: StoredSampleRecord[] = [];
+    const iReq = tx.objectStore(STORE_INSTRUMENTS).getAll();
+    iReq.onsuccess = () => {
+      insts = (iReq.result as SavedInstrument[]).sort((a, b) => a.programNumber - b.programNumber);
+    };
+    const sReq = tx.objectStore(STORE_SAMPLES).getAll();
+    sReq.onsuccess = () => {
+      smps = (sReq.result || []) as StoredSampleRecord[];
+    };
+    tx.oncomplete = () => {
+      db.close();
+      resolve({ instruments: insts, sampleRecords: smps });
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('تعذر قراءة المكتبة للتصدير.'));
+    };
+  });
+
+  if (instruments.length === 0) {
+    throw new Error('المكتبة فارغة — لا توجد أصوات للتصدير.');
+  }
+
+  let runningOffset = 0;
+  const manifestSamples: PackSampleManifest[] = [];
+  const pcmParts: BlobPart[] = [];
+
+  for (const rec of sampleRecords) {
+    const rawView = new Uint8Array(rec.pcmInt16.buffer, rec.pcmInt16.byteOffset, rec.pcmInt16.byteLength);
+    // Copy into standalone ArrayBuffer so Blob typing stays strictly clean across TS versions
+    const copy = new Uint8Array(rawView.byteLength);
+    copy.set(rawView);
+    manifestSamples.push({
+      id: rec.id,
+      instrumentId: rec.instrumentId,
+      sampleRate: rec.sampleRate,
+      channels: rec.channels,
+      numFrames: rec.numFrames,
+      byteOffset: runningOffset,
+      byteLength: copy.byteLength,
+    });
+    pcmParts.push(copy);
+    runningOffset += copy.byteLength;
+  }
+
+  const manifest: PackManifest = {
+    app: 'Juzisound Total Solo Sampler 2',
+    formatVersion: PACK_VERSION,
+    exportedAt: Date.now(),
+    instruments,
+    samples: manifestSamples,
+  };
+
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const header = new Uint8Array(12);
+  const headerView = new DataView(header.buffer);
+  for (let i = 0; i < 4; i++) header[i] = PACK_MAGIC.charCodeAt(i);
+  headerView.setUint32(4, PACK_VERSION, true);
+  headerView.setUint32(8, jsonBytes.byteLength, true);
+
+  const blob = new Blob([header, jsonBytes, ...pcmParts], { type: 'application/octet-stream' });
+  return {
+    blob,
+    instrumentCount: instruments.length,
+    sampleCount: manifestSamples.length,
+  };
+}
+
+/**
+ * Imports a .jzpack Sound Pack into IndexedDB non-destructively (merges/updates by ID
+ * so existing customer sounds not in the pack remain untouched).
+ */
+export async function importSoundPackFromFile(
+  file: File
+): Promise<{ instrumentCount: number; sampleCount: number }> {
+  if (file.size < 12) {
+    throw new Error('ملف السيت غير صالح أو تالف.');
+  }
+
+  const headerBuf = await file.slice(0, 12).arrayBuffer();
+  const headerBytes = new Uint8Array(headerBuf);
+  const magic = String.fromCharCode(headerBytes[0], headerBytes[1], headerBytes[2], headerBytes[3]);
+  if (magic !== PACK_MAGIC) {
+    throw new Error('صيغة الملف غير مدعومة — يرجى اختيار ملف سيت (.jzpack) مُصدّر من التطبيق.');
+  }
+
+  const headerView = new DataView(headerBuf);
+  const version = headerView.getUint32(4, true);
+  if (version > PACK_VERSION) {
+    throw new Error('إصدار ملف السيت أحدث من التطبيق الحالي — يرجى تحديث التطبيق أولاً.');
+  }
+  const metaLen = headerView.getUint32(8, true);
+  const pcmBaseOffset = 12 + metaLen;
+  if (pcmBaseOffset > file.size) {
+    throw new Error('تلف في فهرس ملف السيت.');
+  }
+
+  const metaBuf = await file.slice(12, pcmBaseOffset).arrayBuffer();
+  const manifest = JSON.parse(new TextDecoder().decode(metaBuf)) as PackManifest;
+  if (!Array.isArray(manifest.instruments) || !Array.isArray(manifest.samples)) {
+    throw new Error('بيانات السيت غير مكتملة.');
+  }
+
+  const sampleRecords: StoredSampleRecord[] = [];
+  for (const s of manifest.samples) {
+    const start = pcmBaseOffset + s.byteOffset;
+    const end = start + s.byteLength;
+    if (end > file.size || s.byteLength < 0 || s.byteLength % 2 !== 0) {
+      throw new Error(`العينة «${s.id}» غير مكتملة داخل ملف السيت.`);
+    }
+    const buf = await file.slice(start, end).arrayBuffer();
+    sampleRecords.push({
+      id: s.id,
+      instrumentId: s.instrumentId,
+      sampleRate: s.sampleRate,
+      channels: s.channels,
+      numFrames: s.numFrames,
+      pcmInt16: new Int16Array(buf),
+    });
+  }
+
+  const db = await openDB();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([STORE_INSTRUMENTS, STORE_SAMPLES], 'readwrite');
+    const instStore = tx.objectStore(STORE_INSTRUMENTS);
+    const smpStore = tx.objectStore(STORE_SAMPLES);
+    for (const inst of manifest.instruments) {
+      instStore.put(inst);
+    }
+    for (const rec of sampleRecords) {
+      smpStore.put(rec);
+    }
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('فشل حفظ السيت المستورد داخل IndexedDB.'));
+    };
+  });
+
+  return {
+    instrumentCount: manifest.instruments.length,
+    sampleCount: sampleRecords.length,
+  };
 }

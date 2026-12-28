@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Download,
   HardDrive,
   Play,
   Trash2,
+  Upload,
   Volume2,
 } from 'lucide-react';
 import type { JuzisoundAudioEngine } from '../engine/audioEngine';
@@ -20,6 +22,9 @@ interface LibraryInspectorPanelProps {
   onDeleteInstrument: (id: string) => Promise<void>;
   onUpdateInstrument: (updated: SavedInstrument) => Promise<void>;
   onSwapZoneEndianness: (instrument: SavedInstrument, zone: ZoneMetadata) => Promise<void>;
+  onExportPack: () => Promise<void>;
+  onImportPack: (file: File) => Promise<void>;
+  packBusy?: boolean;
 }
 
 const SOURCE_LABELS: Record<SavedInstrument['sourceType'], string> = {
@@ -41,9 +46,13 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
   onDeleteInstrument,
   onUpdateInstrument,
   onSwapZoneEndianness,
+  onExportPack,
+  onImportPack,
+  packBusy = false,
 }) => {
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const packInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeInst =
     loadedInstrument?.instrument && loadedInstrument.instrument.id === activeInstrumentId
@@ -131,6 +140,17 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
       {/* Left: Saved IndexedDB Library List */}
       <section className="lg:col-span-5 chassis-surface rounded-lg border border-[#2B2417] p-4 flex flex-col gap-3">
+        <input
+          ref={packInputRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void onImportPack(f);
+            e.target.value = '';
+          }}
+        />
+
         <div className="flex items-center justify-between border-b border-[#252016] pb-3">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[#D4AF37]" />
@@ -141,6 +161,28 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
               {formatBytes(storageUsage.usage)}
             </span>
           )}
+        </div>
+
+        {/* Export / Import Complete Personal Sound Pack */}
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={packBusy || instruments.length === 0}
+            onClick={() => void onExportPack()}
+            className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#7D6324] bg-gradient-to-b from-[#2A210D] to-[#171207] hover:border-[#F5D67A] disabled:opacity-40 text-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span>تصدير سيتي الكامل</span>
+          </button>
+          <button
+            type="button"
+            disabled={packBusy}
+            onClick={() => packInputRef.current?.click()}
+            className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5 shrink-0 text-[#D4AF37]" />
+            <span>استيراد سيت جاهز</span>
+          </button>
         </div>
 
         {instruments.length === 0 ? (

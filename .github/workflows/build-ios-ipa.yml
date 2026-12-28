@@ -41,11 +41,12 @@ jobs:
         run: |
           pod install --repo-update
 
-      - name: Inject native iOS CoreMIDI bridge & MainViewController
+      - name: Inject CoreMIDI & AVAudioSession directly into AppDelegate.swift
         run: |
-          mkdir -p ios/App/App/MidiBridge
-          cp native/ios/MidiBridgePlugin.swift ios/App/App/MidiBridge/MidiBridgePlugin.swift
-          cp native/ios/MainViewController.swift ios/App/App/MainViewController.swift
+          cp native/ios/AppDelegate.swift ios/App/App/AppDelegate.swift
+          grep -q "import CoreMIDI" ios/App/App/AppDelegate.swift
+          grep -q "import WebKit" ios/App/App/AppDelegate.swift
+          grep -q "onNativeMIDIReceived" ios/App/App/AppDelegate.swift
 
       - name: Enable CoreMIDI, Audio Background, Bluetooth MIDI, Rotation & Fullscreen plist flags
         run: |

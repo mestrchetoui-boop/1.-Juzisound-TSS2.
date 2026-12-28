@@ -57,18 +57,71 @@ jobs:
               sed -i 's/<application/<uses-feature android:name="android.software.midi" android:required="false" \/>\n    <uses-feature android:name="android.hardware.usb.host" android:required="false" \/>\n    <application/' "$MANIFEST"
             fi
           fi
+          GRADLE_FILE="android/app/build.gradle"
+          if [ -f "$GRADLE_FILE" ]; then
+            sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" "$GRADLE_FILE"
+          fi
 
-      - name: Build Android APK (Debug / Universal Sideload)
+      - name: Restore or create persistent Android update keystore
+        uses: actions/cache@v4
+        with:
+          path: android-signing/juzisound-update.keystore
+          key: juzisound-android-signing-keystore-v1
+
+      - name: Prepare consistent signing keystore (supports secrets or cached update key)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p android-signing
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android-signing/juzisound-release.keystore
+            echo "USE_KEYSTORE=android-signing/juzisound-release.keystore" >> "$GITHUB_ENV"
+            echo "USE_STORE_PASS=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "USE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "USE_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
+          else
+            if [ ! -f android-signing/juzisound-update.keystore ]; then
+              keytool -genkeypair -v \
+                -keystore android-signing/juzisound-update.keystore \
+                -storepass juzisound2026 \
+                -alias juzisound_tss2 \
+                -keypass juzisound2026 \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Juzisound TSS2, O=Juzisound, C=US"
+            fi
+            echo "USE_KEYSTORE=android-signing/juzisound-update.keystore" >> "$GITHUB_ENV"
+            echo "USE_STORE_PASS=juzisound2026" >> "$GITHUB_ENV"
+            echo "USE_KEY_ALIAS=juzisound_tss2" >> "$GITHUB_ENV"
+            echo "USE_KEY_PASS=juzisound2026" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Android APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Rename APK artifact
+      - name: Sign & align APK with consistent keystore for seamless in-place updates
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk Juzisound-TSS2-Android.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
+          UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED="Juzisound-TSS2-aligned.apk"
+          FINAL="Juzisound-TSS2-Android.apk"
+          "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED" "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$USE_KEYSTORE" \
+            --ks-pass "pass:$USE_STORE_PASS" \
+            --ks-key-alias "$USE_KEY_ALIAS" \
+            --key-pass "pass:$USE_KEY_PASS" \
+            --out "$FINAL" \
+            "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$FINAL"
+          rm -f "$ALIGNED"
 
-      - name: Upload APK artifact
+      - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Juzisound-TSS2-Android-APK

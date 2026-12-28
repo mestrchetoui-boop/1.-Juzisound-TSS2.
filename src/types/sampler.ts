@@ -39,16 +39,21 @@ export interface InstrumentSettings {
   playMode: PlayMode;
   octaveShift: -1 | 0 | 1;
   pitchBendRange: 2 | 5 | 7 | 12;
+  layerInstrumentId?: string | null;
+  layerVolume?: number; // 0..1.2 secondary Dual Layer gain
 }
+
+export type KronosSlotColor = 'charcoal' | 'red' | 'blue' | 'green' | 'orange' | 'purple' | 'gold';
 
 export interface SavedInstrument {
   id: string;
-  programNumber: number; // 1..999 for 0-9 keypad quick recall
+  programNumber: number; // 1..999 for Kronos bank/slot & MIDI program recall
   name: string;
   sourceType: SampleSourceType;
   sourceName: string;
   bank?: string;
   programIndex?: number;
+  slotColor?: KronosSlotColor;
   zones: ZoneMetadata[];
   settings: InstrumentSettings;
   totalBytes: number;

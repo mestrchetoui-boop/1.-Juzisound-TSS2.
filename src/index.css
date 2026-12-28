@@ -109,9 +109,75 @@ input[type="range"].juzi-slider::-moz-range-thumb {
 /* Royal OLED display glass */
 .oled-screen {
   background:
-    radial-gradient(ellipse at 50% -20%, rgba(212, 175, 55, 0.12), transparent 65%),
-    linear-gradient(180deg, #070709 0%, #040406 100%);
+    radial-gradient(ellipse at 50% -20%, rgba(212, 175, 55, 0.14), transparent 65%),
+    linear-gradient(180deg, #07070a 0%, #030305 100%);
   box-shadow:
-    inset 0 2px 14px rgba(0, 0, 0, 0.9),
-    inset 0 0 0 1px rgba(212, 175, 55, 0.25);
+    inset 0 2px 14px rgba(0, 0, 0, 0.92),
+    inset 0 0 0 1px rgba(212, 175, 55, 0.28);
 }
+
+/* Korg Kronos brushed dark chrome bezel */
+.kronos-header {
+  background:
+    linear-gradient(180deg, #25262c 0%, #151519 14%, #0c0c10 88%, #070709 100%);
+  border-bottom: 1px solid #3f3b32;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 2px 12px rgba(0, 0, 0, 0.75);
+}
+
+.kronos-lcd {
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(232, 197, 90, 0.16), transparent 62%),
+    linear-gradient(180deg, #080a0e 0%, #040507 100%);
+  border: 1px solid #4c4a46;
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.95),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.kronos-panel {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.008) 0px,
+      rgba(255, 255, 255, 0.008) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(180deg, #17171c 0%, #0d0d11 100%);
+  border: 1px solid #3b3831;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 3px 12px rgba(0, 0, 0, 0.6);
+}
+
+/* 3D beveled Set List tile */
+.kronos-slot-3d {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.42),
+    0 3px 8px rgba(0, 0, 0, 0.62);
+  transition: transform 110ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms ease, border-color 140ms ease;
+}
+
+.kronos-slot-3d:active {
+  transform: translateY(1px) scale(0.988);
+}
+
+.kronos-slot-active {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.35),
+    0 0 0 2px #ffffff,
+    0 0 18px rgba(245, 196, 67, 0.85),
+    0 4px 14px rgba(0, 0, 0, 0.72);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kronos-slot-3d {
+    transition: none;
+  }
+}
+

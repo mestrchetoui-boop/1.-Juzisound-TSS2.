@@ -158,19 +158,36 @@ export class MidiManager {
       this.state.inputs = mapped;
       this.state.connected = mapped.length > 0;
       this.state.lastMessage =
-        mapped.length > 0 ? `متصل (CoreMIDI/USB): ${mapped[0].name}` : 'لم يتم اكتشاف جهاز MIDI متصل';
+        mapped.length > 0 ? `متصل بالآيفون: ${mapped[0].name}` : 'لم يتم اكتشاف جهاز MIDI متصل';
       this.emit();
     };
 
     window.addEventListener('juzisound:midi', this.nativeMidiHandler);
     window.addEventListener('juzisound:midi-devices', this.nativeDevicesHandler);
 
-    // Expose direct push helper for native Android Kotlin / iOS Swift evaluateJavascript calls
+    // Expose direct push helpers for native iOS AppDelegate (CoreMIDI) & Android Kotlin evaluateJavascript calls
     const w = window as unknown as {
       __juzisoundPushMidi?: (status: number, d1: number, d2: number) => void;
+      onNativeMIDIReceived?: (bytes: number[], deviceName?: string) => void;
     };
     w.__juzisoundPushMidi = (status: number, d1: number, d2: number) => {
       this.handleRawBytes([status, d1, d2]);
+    };
+    w.onNativeMIDIReceived = (bytes: number[], deviceName?: string) => {
+      if (!Array.isArray(bytes) || bytes.length === 0) return;
+      const name = deviceName && deviceName.trim() ? deviceName.trim() : 'USB MIDI Keyboard';
+      const wasDisconnected = !this.state.connected;
+      this.state.supported = true;
+      this.state.error = null;
+      this.state.connected = true;
+      if (!this.state.inputs.some((i) => i.name === name)) {
+        this.state.inputs = [{ id: `ios-coremidi-${this.state.inputs.length}`, name, manufacturer: 'CoreMIDI' }, ...this.state.inputs];
+      }
+      if (wasDisconnected) {
+        this.state.lastMessage = `متصل بالآيفون: ${name}`;
+        this.emit();
+      }
+      this.handleRawBytes(bytes);
     };
   }
 
@@ -304,8 +321,12 @@ export class MidiManager {
         document.removeEventListener('visibilitychange', this.reconnectHandler);
         this.reconnectHandler = null;
       }
-      const w = window as unknown as { __juzisoundPushMidi?: unknown };
+      const w = window as unknown as {
+        __juzisoundPushMidi?: unknown;
+        onNativeMIDIReceived?: unknown;
+      };
       delete w.__juzisoundPushMidi;
+      delete w.onNativeMIDIReceived;
     }
   }
 }

@@ -5,6 +5,7 @@ interface TashreeqPanelProps {
   tashreeqCents: number[];
   onToggleNote: (pitchClass: number) => void;
   onResetAll: () => void;
+  compact?: boolean;
 }
 
 const WHITE_KEYS: { label: string; pc: number }[] = [
@@ -26,27 +27,30 @@ const BLACK_KEYS: { label: string; pc: number; leftPct: number }[] = [
 ];
 
 /**
- * Full-width anchored Korg Pa5X 1-Octave Scale Tuning Keyboard (Reset + 12 keys).
- * 7 white keys (C..B) + 5 black keys (C#, D#, F#, G#, A#).
+ * Compact 1-Octave Scale Tuning Keyboard (Reset + 12 keys: 7 white + 5 black)
+ * integrated into the Korg Kronos bank & tuning header strip.
  */
 export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
   tashreeqCents,
   onToggleNote,
   onResetAll,
+  compact = false,
 }) => {
   const activeCount = tashreeqCents.reduce((acc, v) => (v !== 0 ? acc + 1 : acc), 0);
+  const heightCls = compact
+    ? 'h-[38px] sm:h-[42px] landscape:h-[38px]'
+    : 'h-[58px] sm:h-[72px] landscape:h-[58px]';
 
   return (
-    <section
-      className="chassis-surface rounded-lg border border-[#3E3219] px-2.5 sm:px-3 py-2 flex items-center justify-between gap-2.5 shrink-0"
+    <div
+      className={`${
+        compact ? 'px-1.5 py-1 bg-[#0A0A0E] border border-[#3B3831] rounded-md' : 'kronos-panel rounded-lg px-2 py-1.5'
+      } flex items-center gap-1.5 shrink-0`}
       aria-label="علبة التشريق"
     >
       {/* 1-Octave Mini Piano (7 white + 5 black) */}
-      <div
-        className="relative flex-1 h-[62px] sm:h-[78px] landscape:h-[68px] select-none touch-manipulation"
-        dir="ltr"
-      >
-        <div className="grid grid-cols-7 gap-[3px] h-full w-full">
+      <div className={`relative flex-1 min-w-[168px] ${heightCls} select-none touch-manipulation`} dir="ltr">
+        <div className="grid grid-cols-7 gap-[2px] h-full w-full">
           {WHITE_KEYS.map(({ label, pc }) => {
             const isActive = (tashreeqCents[pc] || 0) !== 0;
             return (
@@ -56,18 +60,17 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
                 onClick={() => onToggleNote(pc)}
                 aria-pressed={isActive}
                 title={`${label}: ${isActive ? '-50¢' : '0¢'}`}
-                className={`h-full rounded-b-md border flex flex-col items-center justify-end pb-1.5 transition-all cursor-pointer active:translate-y-[1px] ${
+                className={`h-full rounded-b-[3px] border flex flex-col items-center justify-end ${
+                  compact ? 'pb-0.5' : 'pb-1'
+                } transition-all cursor-pointer active:translate-y-[1px] ${
                   isActive
-                    ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FBBF24] text-[#0A0805] shadow-[0_0_16px_rgba(245,158,11,0.55)]'
-                    : 'bg-gradient-to-b from-[#F5F1E8] to-[#D4CBB8] border-[#4A4030] text-[#1E1912] hover:from-[#FFFDF5] hover:to-[#E5DCC6]'
+                    ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FBBF24] text-[#0A0805] shadow-[0_0_10px_rgba(245,158,11,0.55)]'
+                    : 'bg-gradient-to-b from-[#F4F2EC] to-[#CBC5B7] border-[#4F4B43] text-[#1D1B18] hover:from-[#FFFFFF] hover:to-[#DFD9CC]'
                 }`}
               >
-                <span className="font-mono text-xs sm:text-sm font-extrabold leading-none">{label}</span>
-                {isActive && (
-                  <span className="font-mono text-[9px] font-bold leading-none mt-0.5 text-[#1A1002]">
-                    -50
-                  </span>
-                )}
+                <span className={`font-mono ${compact ? 'text-[9px]' : 'text-[11px] sm:text-xs'} font-extrabold leading-none`}>
+                  {label}
+                </span>
               </button>
             );
           })}
@@ -82,14 +85,14 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
               onClick={() => onToggleNote(pc)}
               aria-pressed={isActive}
               title={`${label}: ${isActive ? '-50¢' : '0¢'}`}
-              style={{ left: `${leftPct}%`, width: '10.4%' }}
-              className={`absolute top-0 -translate-x-1/2 h-[58%] z-10 rounded-b-md border flex flex-col items-center justify-end pb-1 transition-all cursor-pointer active:translate-y-[1px] ${
+              style={{ left: `${leftPct}%`, width: '10.6%' }}
+              className={`absolute top-0 -translate-x-1/2 h-[56%] z-10 rounded-b-[3px] border flex flex-col items-center justify-end pb-[2px] transition-all cursor-pointer active:translate-y-[1px] ${
                 isActive
-                  ? 'bg-gradient-to-b from-[#F59E0B] via-[#D97706] to-[#78350F] border-[#FCD34D] text-[#FFFBEB] shadow-[0_0_14px_rgba(245,158,11,0.65)]'
-                  : 'bg-gradient-to-b from-[#28252D] via-[#121114] to-[#050507] border-[#463B28] text-[#C8BE9F] hover:from-[#34303B] hover:to-[#0C0B0E]'
+                  ? 'bg-gradient-to-b from-[#F59E0B] via-[#D97706] to-[#78350F] border-[#FCD34D] text-[#FFFBEB] shadow-[0_0_10px_rgba(245,158,11,0.65)]'
+                  : 'bg-gradient-to-b from-[#2E2F36] via-[#121216] to-[#050507] border-[#4E4A40] text-[#D1CCC0] hover:from-[#3C3E47]'
               }`}
             >
-              <span className="font-mono text-[10px] sm:text-xs font-bold leading-none">{label}</span>
+              {!compact && <span className="font-mono text-[8px] font-bold leading-none">{label}</span>}
             </button>
           );
         })}
@@ -101,18 +104,17 @@ export const TashreeqPanel: React.FC<TashreeqPanelProps> = ({
         onClick={onResetAll}
         disabled={activeCount === 0}
         title="تصفير التشريق"
-        className={`shrink-0 h-[62px] sm:h-[78px] landscape:h-[68px] px-3.5 sm:px-4 rounded-md border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+        className={`shrink-0 ${heightCls} ${
+          compact ? 'px-2' : 'px-3'
+        } rounded border flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer ${
           activeCount > 0
-            ? 'border-[#F59E0B] bg-gradient-to-b from-[#332409] to-[#1D1506] text-[#FDE68A] hover:from-[#43300D]'
-            : 'border-[#2B2417] bg-[#0C0C0F] text-[#6B624E] cursor-default'
+            ? 'border-[#F59E0B] bg-gradient-to-b from-[#3A2909] to-[#1D1506] text-[#FDE68A] hover:from-[#4A340C]'
+            : 'border-[#2E2D33] bg-[#0F1014] text-[#7A7E89] cursor-default'
         }`}
       >
-        <RotateCcw className="w-4 h-4 sm:w-5 sm:h-5" />
-        <span className="text-xs font-extrabold leading-none">Reset</span>
-        {activeCount > 0 && (
-          <span className="font-mono text-[10px] text-[#FBBF24] leading-none">-{activeCount}</span>
-        )}
+        <RotateCcw className={compact ? 'w-3 h-3' : 'w-4 h-4'} />
+        <span className={`${compact ? 'text-[9px]' : 'text-[10px]'} font-extrabold leading-none`}>Reset</span>
       </button>
-    </section>
+    </div>
   );
 };

@@ -84,12 +84,12 @@ export const LiveKeyboard: React.FC<LiveKeyboardProps> = ({
 
   return (
     <section
-      className="chassis-surface rounded-lg border border-[#3A2F19] p-1.5 sm:p-2 shrink-0 select-none touch-none"
+      className="rounded-b-lg border-t border-[#32333B] bg-[#09090C] p-1 sm:p-1.5 shrink-0 select-none touch-none"
       aria-label="كلافيي تجربة الصوت"
       dir="ltr"
     >
       <div
-        className={`relative w-full h-[86px] sm:h-[98px] landscape:h-[78px] ${
+        className={`relative w-full h-[80px] sm:h-[94px] md:h-[104px] landscape:h-[58px] lg:landscape:h-[96px] ${
           disabled ? 'opacity-50' : ''
         }`}
         onPointerMove={handlePointerMove}

@@ -16,6 +16,7 @@ interface ActiveVoice {
   midiNote: number;
   rawNote: number;
   velocity: number;
+  gainScale: number;
   isReleasing: boolean;
 }
 
@@ -116,6 +117,8 @@ export class JuzisoundAudioEngine {
   private lfoDepthGain: GainNode | null = null;
 
   private loaded: LoadedInstrument | null = null;
+  private layerLoaded: LoadedInstrument | null = null;
+  private layerVolume = 0.65;
   private masterVolume = 0.85;
   private settings: InstrumentSettings = {
     attackMs: 10,
@@ -128,6 +131,8 @@ export class JuzisoundAudioEngine {
     playMode: 'mono',
     octaveShift: 0,
     pitchBendRange: 2,
+    layerInstrumentId: null,
+    layerVolume: 0.65,
   };
 
   private tashreeqCents: number[] = new Array(12).fill(0);
@@ -137,8 +142,10 @@ export class JuzisoundAudioEngine {
   private sustainPedal = false;
 
   private monoVoice: ActiveVoice | null = null;
+  private layerMonoVoice: ActiveVoice | null = null;
   private monoNoteStack: Array<{ rawNote: number; velocity: number }> = [];
   private polyVoices: Map<number, ActiveVoice> = new Map();
+  private layerPolyVoices: Map<number, ActiveVoice> = new Map();
   private sustainedNotes: Set<number> = new Set();
 
   private auditionTimers: number[] = [];
@@ -305,6 +312,42 @@ export class JuzisoundAudioEngine {
     return this.loaded;
   }
 
+  public getLayerInstrument(): LoadedInstrument | null {
+    return this.layerLoaded;
+  }
+
+  public setLayerInstrument(loaded: LoadedInstrument | null): void {
+    if (this.layerMonoVoice) {
+      this.releaseVoice(this.layerMonoVoice, true);
+      this.layerMonoVoice = null;
+    }
+    for (const v of this.layerPolyVoices.values()) {
+      this.releaseVoice(v, true);
+    }
+    this.layerPolyVoices.clear();
+    this.layerLoaded = loaded;
+    this.emitTelemetry();
+  }
+
+  public getLayerVolume(): number {
+    return this.layerVolume;
+  }
+
+  public setLayerVolume(vol: number): void {
+    this.layerVolume = Math.max(0, Math.min(1.2, vol));
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const updateGain = (v: ActiveVoice) => {
+      if (v.isReleasing) return;
+      const velScale = Math.pow(Math.max(0.08, v.velocity / 127), 1.35);
+      const zoneGain = Math.pow(10, (v.zone.gainDb || 0) / 20);
+      v.gainScale = this.layerVolume;
+      v.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * this.layerVolume), now, 0.02);
+    };
+    if (this.layerMonoVoice) updateGain(this.layerMonoVoice);
+    for (const v of this.layerPolyVoices.values()) updateGain(v);
+  }
+
   public setLoadedInstrument(loaded: LoadedInstrument | null): void {
     this.panic();
     this.loaded = loaded;
@@ -320,7 +363,10 @@ export class JuzisoundAudioEngine {
         playMode: loaded.instrument.settings.playMode ?? 'mono',
         octaveShift: loaded.instrument.settings.octaveShift ?? 0,
         pitchBendRange: loaded.instrument.settings.pitchBendRange ?? 2,
+        layerInstrumentId: loaded.instrument.settings.layerInstrumentId ?? null,
+        layerVolume: loaded.instrument.settings.layerVolume ?? 0.65,
       };
+      this.layerVolume = this.settings.layerVolume ?? 0.65;
       this.applyMasterTone();
     }
     this.emitTelemetry();
@@ -375,7 +421,19 @@ export class JuzisoundAudioEngine {
         0.025
       );
     }
+    if (this.layerMonoVoice && !this.layerMonoVoice.isReleasing) {
+      this.layerMonoVoice.filter.frequency.setTargetAtTime(
+        this.computeVelocityCutoff(this.layerMonoVoice.velocity),
+        now,
+        0.025
+      );
+    }
     for (const v of this.polyVoices.values()) {
+      if (!v.isReleasing) {
+        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
+      }
+    }
+    for (const v of this.layerPolyVoices.values()) {
       if (!v.isReleasing) {
         v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
       }
@@ -433,7 +491,11 @@ export class JuzisoundAudioEngine {
     const now = this.ctx.currentTime;
     const activeVoices: ActiveVoice[] = [];
     if (this.monoVoice && !this.monoVoice.isReleasing) activeVoices.push(this.monoVoice);
+    if (this.layerMonoVoice && !this.layerMonoVoice.isReleasing) activeVoices.push(this.layerMonoVoice);
     for (const v of this.polyVoices.values()) {
+      if (!v.isReleasing) activeVoices.push(v);
+    }
+    for (const v of this.layerPolyVoices.values()) {
       if (!v.isReleasing) activeVoices.push(v);
     }
     for (const v of activeVoices) {
@@ -523,7 +585,17 @@ export class JuzisoundAudioEngine {
       const targetRate = this.computePlaybackRate(this.monoVoice.midiNote, this.monoVoice.zone);
       this.monoVoice.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
     }
+    if (this.layerMonoVoice && !this.layerMonoVoice.isReleasing) {
+      const targetRate = this.computePlaybackRate(this.layerMonoVoice.midiNote, this.layerMonoVoice.zone);
+      this.layerMonoVoice.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
+    }
     for (const v of this.polyVoices.values()) {
+      if (!v.isReleasing) {
+        const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
+        v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
+      }
+    }
+    for (const v of this.layerPolyVoices.values()) {
       if (!v.isReleasing) {
         const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
         v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
@@ -537,7 +609,7 @@ export class JuzisoundAudioEngine {
     velocity: number,
     zone: ZoneMetadata,
     instrumentOverride?: LoadedInstrument,
-    options?: { skipAttackMs?: number }
+    options?: { skipAttackMs?: number; gainScale?: number; isLayer?: boolean }
   ): ActiveVoice | null {
     const ctx = this.ensureContext();
     const target = instrumentOverride || this.loaded;
@@ -601,7 +673,8 @@ export class JuzisoundAudioEngine {
     const gain = ctx.createGain();
     const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
     const zoneGain = Math.pow(10, (zone.gainDb || 0) / 20);
-    const targetPeak = Math.min(1.0, velScale * zoneGain * 0.94);
+    const gainScale = options?.gainScale ?? 1.0;
+    const targetPeak = Math.min(1.0, velScale * zoneGain * 0.94 * gainScale);
 
     const skipSec = options?.skipAttackMs ? Math.max(0, options.skipAttackMs / 1000) : 0;
     const safeOffset = skipSec > 0 ? Math.min(skipSec, Math.max(0, sample.buffer.duration - 0.015)) : 0;
@@ -635,6 +708,7 @@ export class JuzisoundAudioEngine {
       midiNote,
       rawNote,
       velocity,
+      gainScale,
       isReleasing: false,
     };
 
@@ -650,7 +724,9 @@ export class JuzisoundAudioEngine {
         // already disconnected
       }
       if (this.monoVoice === voice) this.monoVoice = null;
+      if (this.layerMonoVoice === voice) this.layerMonoVoice = null;
       if (this.polyVoices.get(rawNote) === voice) this.polyVoices.delete(rawNote);
+      if (this.layerPolyVoices.get(rawNote) === voice) this.layerPolyVoices.delete(rawNote);
     };
 
     return voice;
@@ -672,6 +748,83 @@ export class JuzisoundAudioEngine {
     }
   }
 
+  private glideMonoVoice(
+    voice: ActiveVoice,
+    rawNote: number,
+    midiNote: number,
+    velocity: number
+  ): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    voice.midiNote = midiNote;
+    voice.rawNote = rawNote;
+    voice.velocity = velocity;
+
+    voice.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(velocity), now, 0.025);
+    const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
+    const zoneGain = Math.pow(10, (voice.zone.gainDb || 0) / 20);
+    voice.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * voice.gainScale), now, 0.02);
+
+    voice.delayedVibratoGain.gain.cancelScheduledValues(now);
+    voice.delayedVibratoGain.gain.setValueAtTime(0, now);
+    voice.delayedVibratoGain.gain.setValueAtTime(0, now + 0.45);
+    voice.delayedVibratoGain.gain.linearRampToValueAtTime(11, now + 0.85);
+
+    const targetRate = this.computePlaybackRate(midiNote, voice.zone);
+    const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
+    voice.source.playbackRate.cancelScheduledValues(now);
+    voice.source.playbackRate.setValueAtTime(voice.source.playbackRate.value, now);
+    if (this.settings.glideMs <= 2) {
+      voice.source.playbackRate.setValueAtTime(targetRate, now);
+    } else {
+      voice.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
+    }
+  }
+
+  private triggerLayerNoteOn(rawNote: number, midiNote: number, velocity: number, isLegato: boolean): void {
+    if (!this.layerLoaded || this.layerVolume <= 0.001) return;
+
+    if (this.settings.playMode === 'mono') {
+      if (this.layerMonoVoice && !this.layerMonoVoice.isReleasing) {
+        const nextZone = this.selectZone(midiNote, velocity, this.layerLoaded);
+        const zoneChanged =
+          nextZone &&
+          (nextZone.sampleId !== this.layerMonoVoice.zone.sampleId ||
+            Math.abs(midiNote - this.layerMonoVoice.midiNote) > 7);
+        if (zoneChanged && nextZone) {
+          this.releaseVoice(this.layerMonoVoice, true);
+          const v = this.createVoice(rawNote, midiNote, velocity, nextZone, this.layerLoaded, {
+            skipAttackMs: 35,
+            gainScale: this.layerVolume,
+            isLayer: true,
+          });
+          if (v) this.layerMonoVoice = v;
+        } else {
+          this.glideMonoVoice(this.layerMonoVoice, rawNote, midiNote, velocity);
+        }
+        return;
+      }
+      const zone = this.selectZone(midiNote, velocity, this.layerLoaded);
+      if (!zone) return;
+      const v = this.createVoice(rawNote, midiNote, velocity, zone, this.layerLoaded, {
+        skipAttackMs: isLegato ? 35 : 0,
+        gainScale: this.layerVolume,
+        isLayer: true,
+      });
+      if (v) this.layerMonoVoice = v;
+    } else {
+      const existing = this.layerPolyVoices.get(rawNote);
+      if (existing) this.releaseVoice(existing, true);
+      const zone = this.selectZone(midiNote, velocity, this.layerLoaded);
+      if (!zone) return;
+      const v = this.createVoice(rawNote, midiNote, velocity, zone, this.layerLoaded, {
+        gainScale: this.layerVolume,
+        isLayer: true,
+      });
+      if (v) this.layerPolyVoices.set(rawNote, v);
+    }
+  }
+
   public noteOn(rawNote: number, velocity = 100): void {
     if (!this.loaded || velocity <= 0) return;
     this.ensureContext();
@@ -685,7 +838,6 @@ export class JuzisoundAudioEngine {
       this.monoNoteStack.push({ rawNote, velocity });
 
       if (this.monoVoice && !this.monoVoice.isReleasing && this.ctx) {
-        const now = this.ctx.currentTime;
         const nextZone = this.selectZone(midiNote, velocity);
         const zoneChanged =
           nextZone &&
@@ -693,65 +845,38 @@ export class JuzisoundAudioEngine {
             Math.abs(midiNote - this.monoVoice.midiNote) > 7);
 
         if (zoneChanged && nextZone) {
-          // Crossfade into the new sample zone while skipping its first 35ms for seamless legato welding
           this.releaseVoice(this.monoVoice, true);
           const legatoVoice = this.createVoice(rawNote, midiNote, velocity, nextZone, undefined, {
             skipAttackMs: 35,
           });
           if (legatoVoice) this.monoVoice = legatoVoice;
-          this.emitTelemetry();
-          return;
-        }
-
-        this.monoVoice.midiNote = midiNote;
-        this.monoVoice.rawNote = rawNote;
-        this.monoVoice.velocity = velocity;
-
-        // Dynamically adapt filter warmth & gain envelope to new legato key velocity
-        this.monoVoice.filter.frequency.setTargetAtTime(
-          this.computeVelocityCutoff(velocity),
-          now,
-          0.025
-        );
-        const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
-        const zoneGain = Math.pow(10, (this.monoVoice.zone.gainDb || 0) / 20);
-        this.monoVoice.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94), now, 0.02);
-
-        // Reset delayed vibrato gently on new legato note so pitch stabilizes before blooming
-        this.monoVoice.delayedVibratoGain.gain.cancelScheduledValues(now);
-        this.monoVoice.delayedVibratoGain.gain.setValueAtTime(0, now);
-        this.monoVoice.delayedVibratoGain.gain.setValueAtTime(0, now + 0.45);
-        this.monoVoice.delayedVibratoGain.gain.linearRampToValueAtTime(11, now + 0.85);
-
-        const targetRate = this.computePlaybackRate(midiNote, this.monoVoice.zone);
-        const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
-        this.monoVoice.source.playbackRate.cancelScheduledValues(now);
-        this.monoVoice.source.playbackRate.setValueAtTime(this.monoVoice.source.playbackRate.value, now);
-        if (this.settings.glideMs <= 2) {
-          this.monoVoice.source.playbackRate.setValueAtTime(targetRate, now);
         } else {
-          this.monoVoice.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
+          this.glideMonoVoice(this.monoVoice, rawNote, midiNote, velocity);
         }
+        this.triggerLayerNoteOn(rawNote, midiNote, velocity, true);
         this.emitTelemetry();
         return;
       }
 
       const zone = this.selectZone(midiNote, velocity);
-      if (!zone) return;
-      // In Mono/Legato mode, skip the first 35ms whenever chaining legato notes
-      const voice = this.createVoice(rawNote, midiNote, velocity, zone, undefined, {
-        skipAttackMs: hadActiveLegatoNote ? 35 : 0,
-      });
-      if (voice) this.monoVoice = voice;
+      if (zone) {
+        const voice = this.createVoice(rawNote, midiNote, velocity, zone, undefined, {
+          skipAttackMs: hadActiveLegatoNote ? 35 : 0,
+        });
+        if (voice) this.monoVoice = voice;
+      }
+      this.triggerLayerNoteOn(rawNote, midiNote, velocity, hadActiveLegatoNote);
       this.emitTelemetry();
     } else {
       const existing = this.polyVoices.get(rawNote);
       if (existing) this.releaseVoice(existing, true);
 
       const zone = this.selectZone(midiNote, velocity);
-      if (!zone) return;
-      const voice = this.createVoice(rawNote, midiNote, velocity, zone);
-      if (voice) this.polyVoices.set(rawNote, voice);
+      if (zone) {
+        const voice = this.createVoice(rawNote, midiNote, velocity, zone);
+        if (voice) this.polyVoices.set(rawNote, voice);
+      }
+      this.triggerLayerNoteOn(rawNote, midiNote, velocity, false);
       this.emitTelemetry();
     }
   }
@@ -767,22 +892,27 @@ export class JuzisoundAudioEngine {
 
   private noteOffMono(rawNote: number): void {
     this.monoNoteStack = this.monoNoteStack.filter((item) => item.rawNote !== rawNote);
-    if (this.monoNoteStack.length > 0 && this.monoVoice && !this.monoVoice.isReleasing && this.ctx) {
+    if (this.monoNoteStack.length > 0 && this.ctx) {
       const prev = this.monoNoteStack[this.monoNoteStack.length - 1];
       const prevMidi = Math.max(0, Math.min(127, prev.rawNote + this.settings.octaveShift * 12));
-      this.monoVoice.rawNote = prev.rawNote;
-      this.monoVoice.midiNote = prevMidi;
-      this.monoVoice.velocity = prev.velocity;
-      const targetRate = this.computePlaybackRate(prevMidi, this.monoVoice.zone);
-      const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
       const now = this.ctx.currentTime;
-      this.monoVoice.source.playbackRate.cancelScheduledValues(now);
-      this.monoVoice.source.playbackRate.setValueAtTime(this.monoVoice.source.playbackRate.value, now);
-      if (this.settings.glideMs <= 2) {
-        this.monoVoice.source.playbackRate.setValueAtTime(targetRate, now);
-      } else {
-        this.monoVoice.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
-      }
+      const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
+      const slideBack = (v: ActiveVoice) => {
+        if (v.isReleasing) return;
+        v.rawNote = prev.rawNote;
+        v.midiNote = prevMidi;
+        v.velocity = prev.velocity;
+        const targetRate = this.computePlaybackRate(prevMidi, v.zone);
+        v.source.playbackRate.cancelScheduledValues(now);
+        v.source.playbackRate.setValueAtTime(v.source.playbackRate.value, now);
+        if (this.settings.glideMs <= 2) {
+          v.source.playbackRate.setValueAtTime(targetRate, now);
+        } else {
+          v.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
+        }
+      };
+      if (this.monoVoice) slideBack(this.monoVoice);
+      if (this.layerMonoVoice) slideBack(this.layerMonoVoice);
       this.emitTelemetry();
       return;
     }
@@ -790,6 +920,10 @@ export class JuzisoundAudioEngine {
     if (this.monoVoice) {
       this.releaseVoice(this.monoVoice);
       this.monoVoice = null;
+    }
+    if (this.layerMonoVoice) {
+      this.releaseVoice(this.layerMonoVoice);
+      this.layerMonoVoice = null;
     }
     this.emitTelemetry();
   }
@@ -799,6 +933,11 @@ export class JuzisoundAudioEngine {
     if (voice) {
       this.releaseVoice(voice);
       this.polyVoices.delete(rawNote);
+    }
+    const layerVoice = this.layerPolyVoices.get(rawNote);
+    if (layerVoice) {
+      this.releaseVoice(layerVoice);
+      this.layerPolyVoices.delete(rawNote);
     }
     this.emitTelemetry();
   }
@@ -870,10 +1009,18 @@ export class JuzisoundAudioEngine {
       this.releaseVoice(this.monoVoice, true);
       this.monoVoice = null;
     }
+    if (this.layerMonoVoice) {
+      this.releaseVoice(this.layerMonoVoice, true);
+      this.layerMonoVoice = null;
+    }
     for (const v of this.polyVoices.values()) {
       this.releaseVoice(v, true);
     }
     this.polyVoices.clear();
+    for (const v of this.layerPolyVoices.values()) {
+      this.releaseVoice(v, true);
+    }
+    this.layerPolyVoices.clear();
     this.emitTelemetry();
   }
 
@@ -909,7 +1056,10 @@ export class JuzisoundAudioEngine {
         : Array.from(this.polyVoices.values()).pop() || null;
 
     const playingCount =
-      (this.monoVoice && !this.monoVoice.isReleasing ? 1 : 0) + this.polyVoices.size;
+      (this.monoVoice && !this.monoVoice.isReleasing ? 1 : 0) +
+      (this.layerMonoVoice && !this.layerMonoVoice.isReleasing ? 1 : 0) +
+      this.polyVoices.size +
+      this.layerPolyVoices.size;
 
     if (!active) {
       return {
