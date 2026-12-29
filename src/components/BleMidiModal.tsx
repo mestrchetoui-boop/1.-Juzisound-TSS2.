@@ -9,6 +9,7 @@ interface BleMidiModalProps {
   midiConnected: boolean;
   midiDeviceNames: string;
   onScanAndConnect: () => void;
+  onOpenIosPicker?: () => void;
   onDisconnect: () => void;
   onClose: () => void;
 }
@@ -19,6 +20,7 @@ export const BleMidiModal: React.FC<BleMidiModalProps> = ({
   midiConnected,
   midiDeviceNames,
   onScanAndConnect,
+  onOpenIosPicker,
   onDisconnect,
   onClose,
 }) => {
@@ -26,9 +28,12 @@ export const BleMidiModal: React.FC<BleMidiModalProps> = ({
 
   if (!open) return null;
 
+  const isNative = bleState.isNativeBle || bleState.isIosNative;
   const errorText =
     bleState.error === 'WEB_BT_UNSUPPORTED'
-      ? t.bleMidiUnsupported
+      ? isNative
+        ? null
+        : t.bleMidiUnsupported
       : bleState.error === 'GATT_UNAVAILABLE'
         ? t.bleMidiConnectErr
         : bleState.error
@@ -91,9 +96,11 @@ export const BleMidiModal: React.FC<BleMidiModalProps> = ({
                       : t.bleMidiNotConnected}
               </span>
               <span className="text-[10px] font-mono text-[#67E8F9]/80" dir="ltr">
-                {bleState.isIosNative
-                  ? 'iOS CoreBluetooth MIDI (CABTMIDICentral)'
-                  : 'BLE-MIDI · 03B80E5A-EDE8-4B33-A751-6CE34EC4C700'}
+                {bleState.isNativeBle
+                  ? 'Native BLE-MIDI · 03B80E5A-EDE8-4B33-A751-6CE34EC4C700'
+                  : bleState.isIosNative
+                    ? 'iOS CoreBluetooth MIDI (CABTMIDICentral)'
+                    : 'BLE-MIDI · 03B80E5A-EDE8-4B33-A751-6CE34EC4C700'}
               </span>
             </div>
           </div>
@@ -118,10 +125,10 @@ export const BleMidiModal: React.FC<BleMidiModalProps> = ({
               <Bluetooth className="w-4 h-4" />
             )}
             <span>
-              {bleState.isIosNative
-                ? t.bleMidiOpenIosBtn
-                : bleState.scanning
-                  ? t.bleMidiScanning
+              {bleState.scanning
+                ? t.bleMidiScanning
+                : bleState.isIosNative && !bleState.isNativeBle
+                  ? t.bleMidiOpenIosBtn
                   : t.bleMidiScanBtn}
             </span>
           </button>
@@ -137,6 +144,16 @@ export const BleMidiModal: React.FC<BleMidiModalProps> = ({
             </button>
           )}
         </div>
+
+        {bleState.isIosNative && bleState.isNativeBle && onOpenIosPicker && (
+          <button
+            type="button"
+            onClick={onOpenIosPicker}
+            className="w-full h-9 rounded-lg border border-[#1E6078] bg-[#07161E] hover:border-[#67E8F9] text-[#67E8F9] text-xs font-bold cursor-pointer"
+          >
+            {t.bleMidiOpenIosBtn}
+          </button>
+        )}
 
         <button
           type="button"

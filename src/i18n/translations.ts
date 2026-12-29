@@ -102,6 +102,10 @@ export interface Translations {
   reconnectMidi: string;
   appVersionLabel: string;
   indexedDbSafeNote: string;
+  lowLatencyTitle: string;
+  lowLatencyDesc: string;
+  lowLatencyOn: string;
+  lowLatencyOff: string;
   checkUpdates: string;
   checkUpdatesTopShort: string;
   checkingUpdates: string;
@@ -307,7 +311,7 @@ const AR: Translations = {
   bleMidiDisconnectBtn: 'قطع الاتصال',
   bleMidiConnectedTo: (name) => `متصل لاسلكياً: ${name}`,
   bleMidiNotConnected: 'لا يوجد جهاز بلوتوث MIDI متصل حالياً',
-  bleMidiUnsupported: 'متصفحك الحالي لا يدعم Web Bluetooth API. استخدم تطبيق الأندرويد/الآيفون أو متصفح Chrome/Edge.',
+  bleMidiUnsupported: 'متصفح الويب الحالي لا يدعم Web Bluetooth API. افتح متصفح Chrome أو Edge، أو استخدم تطبيق الأندرويد/الآيفون للربط المباشر.',
   bleMidiConnectErr: 'تعذر الاتصال بجهاز بلوتوث MIDI.',
 
   gridAria: 'شبكة أصوات العرض الحي',
@@ -371,6 +375,10 @@ const AR: Translations = {
   reconnectMidi: 'إعادة اتصال MIDI',
   appVersionLabel: 'إصدار التطبيق:',
   indexedDbSafeNote: 'قاعدة بيانات الأصوات مستقلة وآمنة ولن تُمسح عند التحديث.',
+  lowLatencyTitle: '⚡ وضع الاستجابة الفورية (Low Latency Mode)',
+  lowLatencyDesc: 'يبقي معالج الصوت مستيقظاً بإشارة صامتة لاستجابة فورية لحظة لمس المفاتيح دون أي تأخير.',
+  lowLatencyOn: 'مفعّل',
+  lowLatencyOff: 'إيقاف',
   checkUpdates: 'فحص التحديثات',
   checkUpdatesTopShort: 'فحص التحديثات',
   checkingUpdates: 'جاري الفحص...',
@@ -575,7 +583,7 @@ const EN: Translations = {
   bleMidiDisconnectBtn: 'Disconnect',
   bleMidiConnectedTo: (name) => `Connected wirelessly: ${name}`,
   bleMidiNotConnected: 'No Bluetooth MIDI device connected',
-  bleMidiUnsupported: 'Web Bluetooth API is not supported here. Use the Android/iOS app or Chrome/Edge.',
+  bleMidiUnsupported: 'Web Bluetooth API is unavailable in this browser. Use Chrome/Edge or the native Android/iOS app for direct BLE-MIDI.',
   bleMidiConnectErr: 'Could not connect to the Bluetooth MIDI device.',
 
   gridAria: 'Live Set List 16-Slot Grid',
@@ -639,6 +647,10 @@ const EN: Translations = {
   reconnectMidi: 'Reconnect MIDI',
   appVersionLabel: 'App Version:',
   indexedDbSafeNote: 'Your saved sound library is stored separately and will never be erased during updates.',
+  lowLatencyTitle: '⚡ Low Latency Mode',
+  lowLatencyDesc: 'Runs a silent keep-alive oscillator so the mobile audio engine stays awake for zero-delay note response.',
+  lowLatencyOn: 'ON',
+  lowLatencyOff: 'OFF',
   checkUpdates: 'Check for Updates',
   checkUpdatesTopShort: 'Updates',
   checkingUpdates: 'Checking...',

@@ -33,6 +33,7 @@ import {
   Unlock,
   Usb,
   X,
+  Zap,
 } from 'lucide-react';
 import { JuzisoundAudioEngine } from './engine/audioEngine';
 import {
@@ -47,6 +48,7 @@ import { MidiManager } from './engine/midiManager';
 import {
   BleMidiManager,
   isIosNativeBleMidiAvailable,
+  isNativeCapacitorBleAvailable,
   isWebBluetoothSupported,
   type BleMidiState,
 } from './engine/bleMidi';
@@ -111,6 +113,7 @@ const APP_VERSION = '1.0.1';
 const PREF_SHOW_SCALE_KEY = 'juzisound_show_scale';
 const PREF_SHOW_KEYS_KEY = 'juzisound_show_keys';
 const PREF_APP_ICON_KEY = 'juzisound_app_icon';
+const PREF_LOW_LATENCY_KEY = 'juzisound_low_latency_mode';
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -148,7 +151,8 @@ export default function App() {
   const [bleModalOpen, setBleModalOpen] = useState<boolean>(false);
   const bleMidiRef = useRef<BleMidiManager | null>(null);
   const [bleState, setBleState] = useState<BleMidiState>(() => ({
-    supported: isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
+    supported: isNativeCapacitorBleAvailable() || isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
+    isNativeBle: isNativeCapacitorBleAvailable(),
     isIosNative: isIosNativeBleMidiAvailable(),
     scanning: false,
     connected: false,
@@ -156,6 +160,17 @@ export default function App() {
     lastMessage: '',
     error: null,
   }));
+  const [lowLatencyMode, setLowLatencyMode] = useState<boolean>(() =>
+    readBoolPref(PREF_LOW_LATENCY_KEY, true)
+  );
+  useEffect(() => {
+    engine.setLowLatencyMode(lowLatencyMode);
+    try {
+      window.localStorage.setItem(PREF_LOW_LATENCY_KEY, lowLatencyMode ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [engine, lowLatencyMode]);
   const [showScale, setShowScale] = useState<boolean>(() => readBoolPref(PREF_SHOW_SCALE_KEY, true));
   const [showKeys, setShowKeys] = useState<boolean>(() => readBoolPref(PREF_SHOW_KEYS_KEY, true));
   const [instruments, setInstruments] = useState<SavedInstrument[]>([]);
@@ -2642,6 +2657,30 @@ export default function App() {
               </div>
             </div>
 
+            {/* Ultra-Low Latency Mode (Silent Keep-Alive Oscillator) */}
+            <div className="chassis-surface rounded-lg border border-[#2B2417] p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs min-w-0">
+                <Zap className={`w-4 h-4 shrink-0 ${lowLatencyMode ? 'text-[#FBBF24]' : 'text-[#6A6250]'}`} />
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  <div className="font-bold text-[#F2EFE7]">{t.lowLatencyTitle}</div>
+                  <div className="text-[11px] text-[#9E947A] leading-snug max-w-md">{t.lowLatencyDesc}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-pressed={lowLatencyMode}
+                onClick={() => setLowLatencyMode((prev) => !prev)}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-md border text-xs font-extrabold cursor-pointer transition-all whitespace-nowrap shrink-0 ${
+                  lowLatencyMode
+                    ? 'border-[#FEF08A] bg-gradient-to-b from-[#F59E0B] to-[#92400E] text-[#090704] shadow-[0_0_12px_rgba(245,158,11,0.45)]'
+                    : 'border-[#3F404A] bg-[#121217] text-[#9CA3AF] hover:border-[#D4AF37]'
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>{lowLatencyMode ? t.lowLatencyOn : t.lowLatencyOff}</span>
+              </button>
+            </div>
+
             {/* MIDI Input Connection Card */}
             <div className="chassis-surface rounded-lg border border-[#2B2417] p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 text-xs">
@@ -2988,6 +3027,7 @@ export default function App() {
         midiConnected={midiState.connected}
         midiDeviceNames={midiState.inputs.map((i) => i.name).join(', ')}
         onScanAndConnect={() => void bleMidiRef.current?.scanAndConnect()}
+        onOpenIosPicker={() => bleMidiRef.current?.openIosSystemPicker()}
         onDisconnect={() => bleMidiRef.current?.disconnect()}
         onClose={() => setBleModalOpen(false)}
       />

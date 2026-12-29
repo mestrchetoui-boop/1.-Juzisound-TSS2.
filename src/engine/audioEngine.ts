@@ -72,6 +72,9 @@ export class JuzisoundAudioEngine {
   private analyser: AnalyserNode | null = null;
   private lfoSource: AudioBufferSourceNode | null = null;
   private lfoDepthGain: GainNode | null = null;
+  private keepAliveOsc: OscillatorNode | null = null;
+  private keepAliveGain: GainNode | null = null;
+  private lowLatencyMode = true;
 
   private loaded: LoadedInstrument | null = null;
   private layerLoaded: LoadedInstrument | null = null;
@@ -141,7 +144,7 @@ export class JuzisoundAudioEngine {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ latencyHint: 'playback' });
+      const ctx = new AudioCtx({ latencyHint: 'interactive' });
 
       const voiceBus = ctx.createGain();
       voiceBus.gain.value = 1.0;
@@ -314,10 +317,60 @@ export class JuzisoundAudioEngine {
       this.lfoDepthGain = lfoDepthGain;
     }
 
+    if (this.lowLatencyMode) {
+      this.startKeepAlive();
+    }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  private startKeepAlive(): void {
+    if (!this.ctx || !this.lowLatencyMode || this.keepAliveOsc) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 1; // inaudible sub-sonic keep-alive keeps mobile DAC awake
+      gain.gain.value = 0.00001; // effectively silent (-100 dB)
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      this.keepAliveOsc = osc;
+      this.keepAliveGain = gain;
+    } catch {
+      // ignore if context closed or blocked
+    }
+  }
+
+  private stopKeepAlive(): void {
+    try {
+      this.keepAliveOsc?.stop();
+    } catch {
+      // already stopped
+    }
+    try {
+      this.keepAliveOsc?.disconnect();
+      this.keepAliveGain?.disconnect();
+    } catch {
+      // already disconnected
+    }
+    this.keepAliveOsc = null;
+    this.keepAliveGain = null;
+  }
+
+  public setLowLatencyMode(enabled: boolean): void {
+    this.lowLatencyMode = enabled;
+    if (enabled) {
+      if (this.ctx) this.startKeepAlive();
+    } else {
+      this.stopKeepAlive();
+    }
+  }
+
+  public isLowLatencyMode(): boolean {
+    return this.lowLatencyMode;
   }
 
   public getAudioContext(): AudioContext {
@@ -854,9 +907,17 @@ export class JuzisoundAudioEngine {
     const baseCutoff = this.computeVelocityCutoff(velocity);
     const targetCutoff = superArt ? Math.min(19500, baseCutoff * 1.18 + 380) : baseCutoff;
     const attackStartCutoff = Math.min(targetCutoff, Math.max(550, targetCutoff * (superArt ? 0.52 : 0.62)));
-    const attackSec = Math.max(0.002, this.settings.attackMs / 1000);
-    filter.frequency.setValueAtTime(attackStartCutoff, now);
-    filter.frequency.exponentialRampToValueAtTime(targetCutoff, now + Math.min(0.16, attackSec + (superArt ? 0.065 : 0.04)));
+    const attackSec = this.lowLatencyMode
+      ? this.settings.attackMs <= 12
+        ? 0.001
+        : Math.max(0.001, this.settings.attackMs / 1000)
+      : Math.max(0.002, this.settings.attackMs / 1000);
+    if (this.lowLatencyMode && this.settings.attackMs <= 12 && !superArt) {
+      filter.frequency.setValueAtTime(targetCutoff, now);
+    } else {
+      filter.frequency.setValueAtTime(attackStartCutoff, now);
+      filter.frequency.exponentialRampToValueAtTime(targetCutoff, now + Math.min(0.16, attackSec + (superArt ? 0.065 : 0.04)));
+    }
 
     const gain = ctx.createGain();
     const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
@@ -870,7 +931,7 @@ export class JuzisoundAudioEngine {
     if (safeOffset > 0) {
       // Smooth short fade-in when skipping the first 35ms for seamless legato welding
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(targetPeak, now + 0.012);
+      gain.gain.linearRampToValueAtTime(targetPeak, now + (this.lowLatencyMode ? 0.005 : 0.012));
     } else {
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(targetPeak, now + attackSec);
@@ -1431,6 +1492,7 @@ export class JuzisoundAudioEngine {
   }
 
   public dispose(): void {
+    this.stopKeepAlive();
     this.panic();
     for (const v of [...this.activeVoicesList]) {
       this.forceStopVoice(v);

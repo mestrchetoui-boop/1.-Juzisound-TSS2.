@@ -1,18 +1,22 @@
 /**
  * Real Bluetooth MIDI (BLE-MIDI) Engine
- * - Android / Chrome / Edge / Desktop: Web Bluetooth API (BLE-MIDI Service UUID)
- * - iOS (Capacitor WKWebView): Triggers native CABTMIDICentralViewController via CoreAudioKit
+ * - Android & iOS (Capacitor native app): @capacitor-community/bluetooth-le (BleClient)
+ * - Optional iOS CoreAudioKit picker: CABTMIDICentralViewController
+ * - Desktop Chrome / Edge / browsers: Web Bluetooth API (BLE-MIDI Service UUID)
  *
  * BLE-MIDI GATT Spec:
  * - Service UUID:        03b80e5a-ede8-4b33-a751-6ce34ec4c700
  * - Characteristic UUID: 7772e5db-3868-4112-a1a9-f2669d106bf3
  */
+import { Capacitor } from '@capacitor/core';
+import { BleClient, ConnectionPriority } from '@capacitor-community/bluetooth-le';
 
 export const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 export const BLE_MIDI_CHARACTERISTIC_UUID = '7772e5db-3868-4112-a1a9-f2669d106bf3';
 
 export interface BleMidiState {
   supported: boolean;
+  isNativeBle: boolean;
   isIosNative: boolean;
   scanning: boolean;
   connected: boolean;
@@ -61,6 +65,14 @@ interface WindowWithIosMidi extends Window {
       };
     };
   };
+}
+
+export function isNativeCapacitorBleAvailable(): boolean {
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
 }
 
 export function isIosNativeBleMidiAvailable(): boolean {
@@ -185,6 +197,8 @@ export function parseBleMidiPacket(
 export class BleMidiManager {
   private device: BluetoothDeviceLike | null = null;
   private characteristic: BluetoothCharacteristicLike | null = null;
+  private nativeDeviceId: string | null = null;
+  private bleInitialized = false;
   private parserState = { runningStatus: 0 };
   private onRawMessage: (bytes: number[], deviceName: string) => void;
   private onStateChange: (state: BleMidiState) => void;
@@ -192,7 +206,8 @@ export class BleMidiManager {
   private boundDisconnectListener: (() => void) | null = null;
 
   private state: BleMidiState = {
-    supported: isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
+    supported: isNativeCapacitorBleAvailable() || isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
+    isNativeBle: isNativeCapacitorBleAvailable(),
     isIosNative: isIosNativeBleMidiAvailable(),
     scanning: false,
     connected: false,
@@ -210,10 +225,13 @@ export class BleMidiManager {
   }
 
   public getState(): BleMidiState {
+    const isNative = isNativeCapacitorBleAvailable();
+    const isIos = isIosNativeBleMidiAvailable();
     return {
       ...this.state,
-      supported: isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
-      isIosNative: isIosNativeBleMidiAvailable(),
+      supported: isNative || isWebBluetoothSupported() || isIos,
+      isNativeBle: isNative,
+      isIosNative: isIos,
     };
   }
 
@@ -221,10 +239,109 @@ export class BleMidiManager {
     this.onStateChange(this.getState());
   }
 
+  public openIosSystemPicker(): void {
+    if (isIosNativeBleMidiAvailable() && openIosNativeBleMidiPicker()) {
+      this.state.error = null;
+      this.state.lastMessage = 'CABTMIDICentralViewController';
+      this.emit();
+    }
+  }
+
   public async scanAndConnect(): Promise<void> {
     this.state.error = null;
 
-    // On iOS native app (WKWebView), open Apple's native CABTMIDICentralViewController
+    // 1. Native Android / iOS Capacitor App: use @capacitor-community/bluetooth-le (BleClient)
+    if (isNativeCapacitorBleAvailable()) {
+      this.state.scanning = true;
+      this.emit();
+
+      try {
+        if (!this.bleInitialized) {
+          await BleClient.initialize({ androidNeverForLocation: true });
+          this.bleInitialized = true;
+        }
+
+        if (Capacitor.getPlatform() === 'android') {
+          try {
+            const enabled = await BleClient.isEnabled();
+            if (!enabled) {
+              await BleClient.requestEnable();
+            }
+          } catch {
+            // Continue — device picker will surface Bluetooth state if still off
+          }
+        }
+
+        const device = await BleClient.requestDevice({
+          services: [BLE_MIDI_SERVICE_UUID],
+          optionalServices: [BLE_MIDI_SERVICE_UUID],
+        });
+
+        await this.disconnectAsync();
+        this.nativeDeviceId = device.deviceId;
+        const devName = device.name || 'Bluetooth MIDI';
+
+        await BleClient.connect(device.deviceId, () => {
+          this.nativeDeviceId = null;
+          this.parserState.runningStatus = 0;
+          this.state.connected = false;
+          this.state.deviceName = null;
+          this.state.lastMessage = '';
+          this.state.scanning = false;
+          this.emit();
+        });
+
+        // Request lowest possible BLE connection interval on Android for real-time MIDI feel
+        if (Capacitor.getPlatform() === 'android') {
+          await BleClient.requestConnectionPriority(
+            device.deviceId,
+            ConnectionPriority.CONNECTION_PRIORITY_HIGH
+          ).catch(() => {});
+        }
+
+        this.parserState.runningStatus = 0;
+
+        await BleClient.startNotifications(
+          device.deviceId,
+          BLE_MIDI_SERVICE_UUID,
+          BLE_MIDI_CHARACTERISTIC_UUID,
+          (dv: DataView) => {
+            if (!dv || dv.byteLength < 2) return;
+            const packet = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+            parseBleMidiPacket(
+              packet,
+              (msg) => {
+                this.state.lastMessage = msg.map((v) => v.toString(16).padStart(2, '0')).join(' ');
+                this.onRawMessage(msg, devName);
+              },
+              this.parserState
+            );
+          }
+        );
+
+        this.state.connected = true;
+        this.state.deviceName = devName;
+        this.state.scanning = false;
+        this.state.error = null;
+        this.emit();
+      } catch (err) {
+        this.state.scanning = false;
+        const domErr = err as { name?: string; message?: string };
+        const msg = String(domErr?.message || '');
+        if (
+          domErr?.name === 'NotFoundError' ||
+          /cancelled|canceled|no device|dismissed|user abort/i.test(msg)
+        ) {
+          this.state.error = null;
+        } else {
+          this.state.error = msg || 'BLE_CONNECT_FAILED';
+        }
+        this.emit();
+      }
+      return;
+    }
+
+    // 2. Fallback: iOS WKWebView without Capacitor BleClient bridge -> native CoreAudioKit picker
     if (isIosNativeBleMidiAvailable()) {
       const opened = openIosNativeBleMidiPicker();
       if (opened) {
@@ -234,6 +351,7 @@ export class BleMidiManager {
       }
     }
 
+    // 3. Web Browser (Chrome / Edge / Desktop): Web Bluetooth API
     const nav = navigator as NavigatorWithBluetooth;
     if (!nav.bluetooth || typeof nav.bluetooth.requestDevice !== 'function') {
       this.state.error = 'WEB_BT_UNSUPPORTED';
@@ -311,7 +429,29 @@ export class BleMidiManager {
     }
   }
 
-  public disconnect(): void {
+  private async disconnectAsync(): Promise<void> {
+    if (this.nativeDeviceId) {
+      const devId = this.nativeDeviceId;
+      this.nativeDeviceId = null;
+      try {
+        await BleClient.stopNotifications(
+          devId,
+          BLE_MIDI_SERVICE_UUID,
+          BLE_MIDI_CHARACTERISTIC_UUID
+        );
+      } catch {
+        // ignore cleanup errors
+      }
+      try {
+        await BleClient.disconnect(devId);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+    this.cleanupWebBluetooth();
+  }
+
+  private cleanupWebBluetooth(): void {
     try {
       if (this.characteristic && this.boundCharListener) {
         this.characteristic.removeEventListener('characteristicvaluechanged', this.boundCharListener);
@@ -334,6 +474,23 @@ export class BleMidiManager {
     this.device = null;
     this.boundCharListener = null;
     this.boundDisconnectListener = null;
+  }
+
+  public disconnect(): void {
+    if (this.nativeDeviceId) {
+      const devId = this.nativeDeviceId;
+      this.nativeDeviceId = null;
+      void BleClient.stopNotifications(
+        devId,
+        BLE_MIDI_SERVICE_UUID,
+        BLE_MIDI_CHARACTERISTIC_UUID
+      )
+        .catch(() => {})
+        .finally(() => {
+          void BleClient.disconnect(devId).catch(() => {});
+        });
+    }
+    this.cleanupWebBluetooth();
     this.parserState.runningStatus = 0;
     this.state.connected = false;
     this.state.deviceName = null;
