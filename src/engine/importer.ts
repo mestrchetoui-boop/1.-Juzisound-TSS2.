@@ -23,6 +23,24 @@ import { float32ToAudioBuffer } from './sampleDB';
 import { extractSf2Preset, type Sf2LazyIndex } from './sf2Parser';
 import { parseWavBuffer } from './wavParser';
 
+export type SampleStreamPersistFn = (
+  instrumentId: string,
+  sampleId: string,
+  smp: KorgParsedSample
+) => Promise<number>;
+
+interface SampleHeaderMeta {
+  name: string;
+  sampleRate: number;
+  channels: 1 | 2;
+  numFrames: number;
+  loopEnabled: boolean;
+  loopStart: number;
+  loopEnd: number;
+  endianness: Endianness;
+  rootKey?: number;
+}
+
 export const DEFAULT_INSTRUMENT_SETTINGS: InstrumentSettings = {
   attackMs: 10,
   releaseMs: 280,
@@ -76,7 +94,8 @@ export async function extractMultipleKmpsInstrument(
   instrumentName: string,
   programNumber: number,
   options: RawPcmImportOptions,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  onStreamSample?: SampleStreamPersistFn
 ): Promise<{ instrument: SavedInstrument; parsedSamples: Map<string, KorgParsedSample>; missingFiles: string[] }> {
   const instrumentId = uid('kmp');
   const entryMap = new Map<string, LazyArchiveEntry>();
@@ -84,6 +103,7 @@ export async function extractMultipleKmpsInstrument(
 
   const allMeta = entries.map((e) => ({ path: e.path, name: e.name, ext: e.ext }));
   const parsedSamples = new Map<string, KorgParsedSample>();
+  const sampleMetaMap = new Map<string, SampleHeaderMeta>();
   const zones: ZoneMetadata[] = [];
   const missingFiles: string[] = [];
   const pathToSampleId = new Map<string, string>();
@@ -113,29 +133,54 @@ export async function extractMultipleKmpsInstrument(
       let sampleId = pathToSampleId.get(matchedPath);
       if (!sampleId) {
         const entry = entryMap.get(matchedPath)!;
-        const buf = await entry.readBytes();
-        let parsed: KorgParsedSample;
+        let buf: ArrayBuffer | null = await entry.readBytes();
+        let parsed: KorgParsedSample | null;
 
-        if (entry.ext === '.wav') {
-          parsed = parseWavBuffer(buf, entry.name);
-        } else if (entry.ext === '.pcm') {
-          const list = parsePcmContainer(buf, entry.name, options);
-          parsed = list[0];
-        } else {
-          parsed = parseKsfBuffer(buf, entry.name, options.endianness);
+        try {
+          if (entry.ext === '.wav') {
+            parsed = parseWavBuffer(buf, entry.name);
+          } else if (entry.ext === '.pcm') {
+            const list = parsePcmContainer(buf, entry.name, options);
+            parsed = list[0];
+          } else {
+            parsed = parseKsfBuffer(buf, entry.name, options.endianness);
+          }
+        } finally {
+          // Immediately drop raw sliced bytes so GC can reclaim them
+          buf = null;
         }
 
-        sampleId = `${instrumentId}:s:${parsedSamples.size}`;
-        parsedSamples.set(sampleId, parsed);
+        sampleId = `${instrumentId}:s:${sampleMetaMap.size}`;
+        const meta: SampleHeaderMeta = {
+          name: parsed.name,
+          sampleRate: parsed.sampleRate,
+          channels: parsed.channels,
+          numFrames: parsed.numFrames,
+          loopEnabled: parsed.loopEnabled,
+          loopStart: parsed.loopStart,
+          loopEnd: parsed.loopEnd,
+          endianness: parsed.endianness,
+          rootKey: parsed.rootKey,
+        };
+        sampleMetaMap.set(sampleId, meta);
         pathToSampleId.set(matchedPath, sampleId);
-        totalBytes += parsed.numFrames * parsed.channels * 2;
+
+        if (onStreamSample) {
+          // Stream directly to IndexedDB and immediately free Float32Array RAM!
+          const storedBytes = await onStreamSample(instrumentId, sampleId, parsed);
+          totalBytes += storedBytes;
+          parsed = null;
+        } else {
+          parsedSamples.set(sampleId, parsed);
+          totalBytes += parsed.numFrames * parsed.channels * 2;
+        }
       }
 
-      const smp = parsedSamples.get(sampleId)!;
+      const smpMeta = sampleMetaMap.get(sampleId)!;
       zones.push({
         id: `${instrumentId}:z:${zoneCounter++}`,
         sampleId,
-        name: `${kmp.name}: ${kz.name || smp.name}`,
+        name: `${kmp.name}: ${kz.name || smpMeta.name}`,
         lowKey: finalLow,
         highKey: finalHigh,
         rootKey: kz.rootKey,
@@ -145,19 +190,20 @@ export async function extractMultipleKmpsInstrument(
         fineTune: kz.tuneCents,
         gainDb: kz.level > 0 ? Math.min(0, 20 * Math.log10(kz.level / 100)) : -18,
         pan: kz.pan,
-        sampleRate: smp.sampleRate,
-        channels: smp.channels,
-        numFrames: smp.numFrames,
-        loopEnabled: smp.loopEnabled,
-        loopStart: smp.loopStart,
-        loopEnd: smp.loopEnd,
-        endianness: smp.endianness,
+        sampleRate: smpMeta.sampleRate,
+        channels: smpMeta.channels,
+        numFrames: smpMeta.numFrames,
+        loopEnabled: smpMeta.loopEnabled,
+        loopStart: smpMeta.loopStart,
+        loopEnd: smpMeta.loopEnd,
+        endianness: smpMeta.endianness,
         sourcePath: matchedPath,
       });
     }
   }
 
   if (zones.length === 0) {
+    parsedSamples.clear();
     const missingHint = missingFiles.length > 0 ? ` (${missingFiles.slice(0, 4).join(', ')})` : '';
     throw new Error(`لم يتم العثور على عينات صوتية مرتبطة بـ ${instrumentName}${missingHint}`);
   }
@@ -185,9 +231,18 @@ export async function extractKmpInstrument(
   entries: LazyArchiveEntry[],
   programNumber: number,
   options: RawPcmImportOptions,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  onStreamSample?: SampleStreamPersistFn
 ): Promise<{ instrument: SavedInstrument; parsedSamples: Map<string, KorgParsedSample>; missingFiles: string[] }> {
-  return extractMultipleKmpsInstrument([{ kmp }], entries, kmp.name, programNumber, options, onProgress);
+  return extractMultipleKmpsInstrument(
+    [{ kmp }],
+    entries,
+    kmp.name,
+    programNumber,
+    options,
+    onProgress,
+    onStreamSample
+  );
 }
 
 /**
@@ -277,7 +332,8 @@ export async function extractPcgProgramInstrument(
   entries: LazyArchiveEntry[],
   programNumber: number,
   options: RawPcmImportOptions,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  onStreamSample?: SampleStreamPersistFn
 ): Promise<{ instrument: SavedInstrument; parsedSamples: Map<string, KorgParsedSample>; missingFiles: string[] }> {
   const kmpQueue: Array<{ kmp: KorgKmpMultisample; lowKeyClip?: number; highKeyClip?: number }> = [];
   const addedKmpIds = new Set<string>();
@@ -348,7 +404,8 @@ export async function extractPcgProgramInstrument(
       prog.name,
       programNumber,
       options,
-      onProgress
+      onProgress,
+      onStreamSample
     );
     res.instrument.sourceType = 'korg-pcg';
     res.instrument.bank = prog.bankName;
@@ -372,7 +429,8 @@ export async function extractPcgProgramInstrument(
       prog.name,
       programNumber,
       options,
-      onProgress
+      onProgress,
+      onStreamSample
     );
 
     // Borrow real Low/High/Root Key from any parsed KMP zone referencing the same sample filename!
@@ -453,47 +511,71 @@ export async function extractEntriesAsInstrument(
   instrumentName: string,
   programNumber: number,
   options: RawPcmImportOptions,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  onStreamSample?: SampleStreamPersistFn
 ): Promise<{ instrument: SavedInstrument; parsedSamples: Map<string, KorgParsedSample> }> {
   const instrumentId = uid('inst');
   const parsedSamples = new Map<string, KorgParsedSample>();
-  const collected: Array<{ sampleId: string; smp: KorgParsedSample; sourcePath: string }> = [];
+  const collected: Array<{ sampleId: string; meta: SampleHeaderMeta; sourcePath: string }> = [];
+  let totalBytes = 0;
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     onProgress?.(`فك تشفير ${i + 1} من ${entries.length}: ${entry.name}`);
-    const buf = await entry.readBytes();
+    let buf: ArrayBuffer | null = await entry.readBytes();
 
-    if (entry.ext === '.wav') {
-      const smp = parseWavBuffer(buf, entry.name);
-      const id = `${instrumentId}:s:${parsedSamples.size}`;
-      parsedSamples.set(id, smp);
-      collected.push({ sampleId: id, smp, sourcePath: entry.path });
-    } else if (entry.ext === '.ksf') {
-      const smp = parseKsfBuffer(buf, entry.name, options.endianness);
-      const id = `${instrumentId}:s:${parsedSamples.size}`;
-      parsedSamples.set(id, smp);
-      collected.push({ sampleId: id, smp, sourcePath: entry.path });
-    } else if (entry.ext === '.pcm') {
-      const list = parsePcmContainer(buf, entry.name, options);
-      for (const smp of list) {
-        const id = `${instrumentId}:s:${parsedSamples.size}`;
+    const handleParsed = async (smp: KorgParsedSample) => {
+      const id = `${instrumentId}:s:${collected.length}`;
+      const meta: SampleHeaderMeta = {
+        name: smp.name,
+        sampleRate: smp.sampleRate,
+        channels: smp.channels,
+        numFrames: smp.numFrames,
+        loopEnabled: smp.loopEnabled,
+        loopStart: smp.loopStart,
+        loopEnd: smp.loopEnd,
+        endianness: smp.endianness as Endianness,
+        rootKey: smp.rootKey,
+      };
+      if (onStreamSample) {
+        totalBytes += await onStreamSample(instrumentId, id, smp);
+      } else {
         parsedSamples.set(id, smp);
-        collected.push({ sampleId: id, smp, sourcePath: entry.path });
+        totalBytes += smp.numFrames * smp.channels * 2;
       }
+      collected.push({ sampleId: id, meta, sourcePath: entry.path });
+    };
+
+    try {
+      if (entry.ext === '.wav') {
+        let smp: KorgParsedSample | null = parseWavBuffer(buf, entry.name);
+        await handleParsed(smp);
+        smp = null;
+      } else if (entry.ext === '.ksf') {
+        let smp: KorgParsedSample | null = parseKsfBuffer(buf, entry.name, options.endianness);
+        await handleParsed(smp);
+        smp = null;
+      } else if (entry.ext === '.pcm') {
+        let list: KorgParsedSample[] | null = parsePcmContainer(buf, entry.name, options);
+        for (let j = 0; j < list.length; j++) {
+          await handleParsed(list[j]);
+        }
+        list = null;
+      }
+    } finally {
+      buf = null;
     }
   }
 
   if (collected.length === 0) {
+    parsedSamples.clear();
     throw new Error('لم يتم استخراج أي عينات صوتية صالحة من الملفات المحددة.');
   }
 
   const zones: ZoneMetadata[] = [];
-  let totalBytes = 0;
 
   if (collected.length === 1) {
-    const { sampleId, smp, sourcePath } = collected[0];
-    totalBytes = smp.numFrames * smp.channels * 2;
+    const { sampleId, meta: smp, sourcePath } = collected[0];
     zones.push({
       id: `${instrumentId}:z:0`,
       sampleId,
@@ -521,25 +603,24 @@ export async function extractEntriesAsInstrument(
         : options.autoLoop
           ? Math.floor(smp.numFrames * 0.92)
           : Math.max(1, smp.numFrames - 1),
-      endianness: smp.endianness as Endianness,
+      endianness: smp.endianness,
       sourcePath,
     });
   } else {
-    const allHaveRoot = collected.every((c) => typeof c.smp.rootKey === 'number');
+    const allHaveRoot = collected.every((c) => typeof c.meta.rootKey === 'number');
     if (allHaveRoot) {
-      collected.sort((a, b) => (a.smp.rootKey ?? 60) - (b.smp.rootKey ?? 60));
+      collected.sort((a, b) => (a.meta.rootKey ?? 60) - (b.meta.rootKey ?? 60));
     }
 
     collected.forEach((item, idx) => {
-      const { sampleId, smp, sourcePath } = item;
-      totalBytes += smp.numFrames * smp.channels * 2;
+      const { sampleId, meta: smp, sourcePath } = item;
       let lowKey = 0;
       let highKey = 127;
       let rootKey = smp.rootKey ?? options.rootKey;
 
       if (allHaveRoot) {
-        const prevRoot = idx > 0 ? collected[idx - 1].smp.rootKey ?? 0 : 0;
-        const nextRoot = idx < collected.length - 1 ? collected[idx + 1].smp.rootKey ?? 127 : 127;
+        const prevRoot = idx > 0 ? collected[idx - 1].meta.rootKey ?? 0 : 0;
+        const nextRoot = idx < collected.length - 1 ? collected[idx + 1].meta.rootKey ?? 127 : 127;
         lowKey = idx === 0 ? 0 : Math.floor((prevRoot + rootKey) / 2) + 1;
         highKey = idx === collected.length - 1 ? 127 : Math.floor((rootKey + nextRoot) / 2);
       } else {
@@ -575,7 +656,7 @@ export async function extractEntriesAsInstrument(
         loopEnabled: smp.loopEnabled || options.autoLoop,
         loopStart: smp.loopEnabled ? smp.loopStart : Math.floor(smp.numFrames * 0.25),
         loopEnd: smp.loopEnabled ? smp.loopEnd : Math.max(1, Math.floor(smp.numFrames * 0.92)),
-        endianness: smp.endianness as Endianness,
+        endianness: smp.endianness,
         sourcePath,
       });
     });
@@ -590,7 +671,7 @@ export async function extractEntriesAsInstrument(
   const instrument: SavedInstrument = {
     id: instrumentId,
     programNumber,
-    name: instrumentName || collected[0].smp.name,
+    name: instrumentName || collected[0].meta.name,
     sourceType,
     sourceName: entries.length === 1 ? entries[0].name : `${entries.length} ملفات صوتية`,
     zones: safeZones,

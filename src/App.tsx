@@ -59,6 +59,8 @@ import {
   importSoundPackFromFile,
   listInstruments,
   loadInstrumentForPlayback,
+  putInstrumentRecordOnly,
+  putSingleSampleToDB,
   requestPersistentStorage,
   saveInstrumentWithSamples,
   swapSampleEndiannessInDB,
@@ -349,11 +351,23 @@ export default function App() {
     const cache = instrumentCacheRef.current;
     cache.delete(loaded.instrument.id);
     cache.set(loaded.instrument.id, loaded);
-    // Keep last 8 decoded instruments in RAM for instant 0ms pad switching on stage
-    while (cache.size > 8) {
+    // Keep STRICTLY max 2 decoded instruments in live AudioBuffer RAM on Android & iOS
+    // to prevent Out-Of-Memory crashes on weak phones, evicting the oldest automatically.
+    while (cache.size > 2) {
       const oldestKey = cache.keys().next().value;
-      if (oldestKey) cache.delete(oldestKey);
-      else break;
+      if (!oldestKey) break;
+      const evicted = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      const keepLowerId = settingsRef.current.lowerInstrumentId;
+      const keepLayerId = settingsRef.current.layerInstrumentId;
+      if (
+        evicted &&
+        oldestKey !== loadedInstrumentRef.current?.instrument.id &&
+        oldestKey !== keepLowerId &&
+        oldestKey !== keepLayerId
+      ) {
+        evicted.samples.clear();
+      }
     }
   }, []);
 
@@ -1116,6 +1130,8 @@ export default function App() {
   ) => {
     const ctx = engine.getAudioContext();
     const preview = buildLoadedInstrumentInMemory(ctx, instrument, parsedSamples);
+    // Immediately free raw Float32Array PCM buffers now that AudioBuffers are built
+    parsedSamples.clear();
     setAuditioningId(auditionKey);
     engine.auditionInstrumentQuick(preview, () => {
       setAuditioningId((cur) => (cur === auditionKey ? null : cur));
@@ -1134,6 +1150,8 @@ export default function App() {
     handleStopAudition();
     const ctx = engine.getAudioContext();
     const loaded = buildLoadedInstrumentInMemory(ctx, instrument, parsedSamples);
+    // Immediately free raw Float32Array PCM buffers from RAM
+    parsedSamples.clear();
     engine.setLoadedInstrument(loaded);
     engine.setLayerInstrument(null);
     engine.setLowerInstrument(null);
@@ -1161,16 +1179,46 @@ export default function App() {
     handleStopAudition();
     setBusyMessage(t.toastSavingPermanent(instrument.name));
     await requestPersistentStorage();
-    await saveInstrumentWithSamples(
-      {
-        ...instrument,
-        settings: { ...instrument.settings, volume: instrument.settings.volume ?? masterVolume },
-      },
-      parsedSamples
-    );
+    const finalMeta: SavedInstrument = {
+      ...instrument,
+      settings: { ...instrument.settings, volume: instrument.settings.volume ?? masterVolume },
+    };
+    if (parsedSamples.size > 0) {
+      await saveInstrumentWithSamples(finalMeta, parsedSamples);
+      // Immediately clear temporary Float32Arrays from RAM after IndexedDB commit
+      parsedSamples.clear();
+    } else {
+      // Samples were already streamed directly to IndexedDB one by one!
+      await putInstrumentRecordOnly(finalMeta);
+    }
     await refreshLibrary();
     await selectSavedInstrument(instrument.id, false);
     showToast(t.toastSavedPermanent(instrument.name, String(instrument.programNumber).padStart(3, '0')));
+  };
+
+  // Creates a zero-RAM streaming callback that flushes each sample straight to IndexedDB
+  // and rolls back cleanly if extraction fails midway.
+  const createStreamingSampleSaver = () => {
+    let trackedInstId: string | null = null;
+    const streamFn = async (
+      instId: string,
+      sampleId: string,
+      smp: KorgParsedSample
+    ): Promise<number> => {
+      trackedInstId = instId;
+      return await putSingleSampleToDB(instId, sampleId, smp);
+    };
+    const rollback = async () => {
+      if (trackedInstId) {
+        try {
+          await deleteInstrument(trackedInstId);
+        } catch {
+          // ignore cleanup failure
+        }
+        trackedInstId = null;
+      }
+    };
+    return { streamFn, rollback };
   };
 
   const runImport = async (fn: () => Promise<void>) => {
@@ -1198,9 +1246,18 @@ export default function App() {
 
   const handleSavePcg = (prog: KorgPcgProgram, allPcgs: KorgPcgProgram[], kmps: KorgKmpMultisample[], kscs: KorgKscEntry[], entries: LazyArchiveEntry[]) =>
     runImport(async () => {
+      await requestPersistentStorage();
       const progNum = await getNextProgramNumber();
-      const { instrument, parsedSamples } = await extractPcgProgramInstrument(prog, allPcgs, kmps, kscs, entries, progNum, rawOptions, setBusyMessage);
-      await finishSave(instrument, parsedSamples);
+      const saver = createStreamingSampleSaver();
+      try {
+        const { instrument, parsedSamples } = await extractPcgProgramInstrument(
+          prog, allPcgs, kmps, kscs, entries, progNum, rawOptions, setBusyMessage, saver.streamFn
+        );
+        await finishSave(instrument, parsedSamples);
+      } catch (err) {
+        await saver.rollback();
+        throw err;
+      }
     });
 
   const handleAuditionKmp = (kmp: KorgKmpMultisample, entries: LazyArchiveEntry[]) =>
@@ -1217,9 +1274,18 @@ export default function App() {
 
   const handleSaveKmp = (kmp: KorgKmpMultisample, entries: LazyArchiveEntry[]) =>
     runImport(async () => {
+      await requestPersistentStorage();
       const progNum = await getNextProgramNumber();
-      const { instrument, parsedSamples } = await extractKmpInstrument(kmp, entries, progNum, rawOptions, setBusyMessage);
-      await finishSave(instrument, parsedSamples);
+      const saver = createStreamingSampleSaver();
+      try {
+        const { instrument, parsedSamples } = await extractKmpInstrument(
+          kmp, entries, progNum, rawOptions, setBusyMessage, saver.streamFn
+        );
+        await finishSave(instrument, parsedSamples);
+      } catch (err) {
+        await saver.rollback();
+        throw err;
+      }
     });
 
   const handleAuditionSf2 = (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) =>
@@ -1255,9 +1321,18 @@ export default function App() {
 
   const handleSaveSamples = (entries: LazyArchiveEntry[], name: string) =>
     runImport(async () => {
+      await requestPersistentStorage();
       const progNum = await getNextProgramNumber();
-      const { instrument, parsedSamples } = await extractEntriesAsInstrument(entries, name, progNum, rawOptions, setBusyMessage);
-      await finishSave(instrument, parsedSamples);
+      const saver = createStreamingSampleSaver();
+      try {
+        const { instrument, parsedSamples } = await extractEntriesAsInstrument(
+          entries, name, progNum, rawOptions, setBusyMessage, saver.streamFn
+        );
+        await finishSave(instrument, parsedSamples);
+      } catch (err) {
+        await saver.rollback();
+        throw err;
+      }
     });
 
   const handleDeleteInstrument = async (id: string) => {

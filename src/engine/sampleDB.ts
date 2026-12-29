@@ -167,6 +167,7 @@ export async function saveInstrumentWithSamples(
     for (const rec of records) {
       sampleStore.put(rec);
     }
+    records.length = 0;
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -176,6 +177,46 @@ export async function saveInstrumentWithSamples(
       reject(tx.error || new Error('فشل حفظ الصوت في قاعدة بيانات IndexedDB.'));
     };
   });
+}
+
+/**
+ * Persists a SINGLE decoded sample immediately to IndexedDB so its Float32Array
+ * can be garbage-collected before decoding the next .KSF / .WAV slice.
+ * Returns the stored byte size (Int16).
+ */
+export async function putSingleSampleToDB(
+  instrumentId: string,
+  sampleId: string,
+  smp: KorgParsedSample
+): Promise<number> {
+  let pcmInt16: Int16Array | null = float32ToInt16(smp.pcmFloat32);
+  const byteLength = pcmInt16.byteLength;
+  const record: StoredSampleRecord = {
+    id: sampleId,
+    instrumentId,
+    sampleRate: smp.sampleRate,
+    channels: smp.channels,
+    numFrames: smp.numFrames,
+    pcmInt16,
+  };
+
+  const db = await openDB();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_SAMPLES, 'readwrite');
+      tx.objectStore(STORE_SAMPLES).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('فشل حفظ العينة في IndexedDB.'));
+    });
+  } finally {
+    pcmInt16 = null;
+    db.close();
+  }
+  return byteLength;
+}
+
+export async function putInstrumentRecordOnly(instrument: SavedInstrument): Promise<void> {
+  return updateInstrumentMetadata(instrument);
 }
 
 export async function updateInstrumentMetadata(instrument: SavedInstrument): Promise<void> {

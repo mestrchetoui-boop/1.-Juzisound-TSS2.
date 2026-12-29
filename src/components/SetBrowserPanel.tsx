@@ -19,9 +19,9 @@ import type {
   RawPcmImportOptions,
   Sf2PresetHeader,
 } from '../types/sampler';
-import { indexFileListLazily, indexZipLazily, indexZipWithJSZip } from '../engine/lazyZip';
+import { indexFileListLazily, indexZipLazily } from '../engine/lazyZip';
 import {
-  isNativeMobilePlatform,
+  isNativeAndroidPlatform,
   pickNativeDirectoryEntries,
   pickNativeMultiFiles,
 } from '../engine/nativeFileImport';
@@ -168,19 +168,23 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
       for (let i = 0; i < kscFiles.length; i++) {
         setIndexStatus(t.indexingKsc(i + 1, kscFiles.length, kscFiles[i].name));
+        let buf: ArrayBuffer | null = null;
         try {
-          const buf = await kscFiles[i].readBytes();
+          buf = await kscFiles[i].readBytes();
           parsedKscs.push(...parseKscBuffer(buf, kscFiles[i].path));
         } catch {
           // skip unreadable script
+        } finally {
+          buf = null;
         }
       }
 
       for (let i = 0; i < pcgFiles.length; i++) {
         const pf = pcgFiles[i];
         setIndexStatus(t.indexingPcg(i + 1, pcgFiles.length, pf.name));
+        let buf: ArrayBuffer | null = null;
         try {
-          const buf = await pf.readBytes();
+          buf = await pf.readBytes();
           const inPaSound = /\/sound\//i.test(pf.path.replace(/\\/g, '/'));
           if (inPaSound) {
             const paItems = parsePaContainerEntries(buf, pf.path, 'program');
@@ -196,36 +200,45 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
           }
         } catch {
           // continue indexing
+        } finally {
+          buf = null;
         }
       }
 
       // Pa3X PERFORM/*.PRF
       for (let i = 0; i < prfFiles.length; i++) {
         setIndexStatus(t.indexingPrf(i + 1, prfFiles.length, prfFiles[i].name));
+        let buf: ArrayBuffer | null = null;
         try {
-          const buf = await prfFiles[i].readBytes();
+          buf = await prfFiles[i].readBytes();
           parsedPcgs.push(...parsePaContainerEntries(buf, prfFiles[i].path, 'perform'));
         } catch {
           // continue indexing
+        } finally {
+          buf = null;
         }
       }
 
       // Pa4X / Pa5X / Pa1000 / Pa700 KBDSET/*.KST
       for (let i = 0; i < kstFiles.length; i++) {
         setIndexStatus(t.indexingKst(i + 1, kstFiles.length, kstFiles[i].name));
+        let buf: ArrayBuffer | null = null;
         try {
-          const buf = await kstFiles[i].readBytes();
+          buf = await kstFiles[i].readBytes();
           parsedPcgs.push(...parsePaContainerEntries(buf, kstFiles[i].path, 'kbdset'));
         } catch {
           // continue indexing
+        } finally {
+          buf = null;
         }
       }
 
       // Korg Kronos KMP + Korg Pa MULTISMP/RAM.KMP multi-bank files
       for (let i = 0; i < kmpFiles.length; i++) {
         setIndexStatus(t.indexingKmp(i + 1, kmpFiles.length, kmpFiles[i].name));
+        let buf: ArrayBuffer | null = null;
         try {
-          const buf = await kmpFiles[i].readBytes();
+          buf = await kmpFiles[i].readBytes();
           const multi = parsePaMultiKmpBuffer(buf, kmpFiles[i].path);
           if (multi.length > 1) {
             parsedKmps.push(...multi);
@@ -234,6 +247,8 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
           }
         } catch {
           // continue indexing
+        } finally {
+          buf = null;
         }
       }
 
@@ -271,22 +286,8 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       setIndexing(true);
       setIndexStatus(t.indexingZip(zipFile.name));
       try {
-        // Use JSZip directly for KMP+KSF archives up to 100MB for 100% WebView compatibility,
-        // and fall back seamlessly between lazy reader and JSZip for larger archives.
-        let indexed: LazyArchiveEntry[];
-        if (zipFile.size <= 100 * 1024 * 1024) {
-          try {
-            indexed = await indexZipWithJSZip(zipFile);
-          } catch {
-            indexed = await indexZipLazily(zipFile);
-          }
-        } else {
-          try {
-            indexed = await indexZipLazily(zipFile);
-          } catch {
-            indexed = await indexZipWithJSZip(zipFile);
-          }
-        }
+        // Pure Blob.slice streaming — NEVER loads the full ZIP/SET into RAM!
+        const indexed = await indexZipLazily(zipFile);
         await ingestEntries(zipFile.name, zipFile.size, indexed);
       } catch (err) {
         setError(err instanceof Error ? err.message : t.zipError);
@@ -329,7 +330,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
   const handleOpenFolderClick = async () => {
     setError(null);
-    if (isNativeMobilePlatform()) {
+    if (isNativeAndroidPlatform()) {
       setIndexing(true);
       setIndexStatus(t.openingFolderStatus);
       try {
@@ -358,7 +359,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
   const handleOpenFilesOrZipClick = async () => {
     setError(null);
-    if (isNativeMobilePlatform()) {
+    if (isNativeAndroidPlatform()) {
       setIndexing(true);
       setIndexStatus(t.openingFilesStatus);
       try {
@@ -366,6 +367,16 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         if (res.cancelled) {
           setIndexing(false);
           setIndexStatus(null);
+          return;
+        }
+        if (res.randomAccessArchive) {
+          setIndexStatus(t.indexingZip(res.randomAccessArchive.name));
+          const indexed = await indexZipLazily(res.randomAccessArchive);
+          await ingestEntries(
+            res.randomAccessArchive.name,
+            res.randomAccessArchive.size,
+            indexed
+          );
           return;
         }
         if (res.files.length > 0) {
@@ -380,6 +391,8 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       }
       return;
     }
+    // On iOS WKWebView and Desktop browsers, <input type="file"> returns real disk-backed File objects
+    // enabling true zero-RAM file.slice() streaming directly from flash storage.
     fileInputRef.current?.click();
   };
 
