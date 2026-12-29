@@ -29,7 +29,23 @@ export interface Translations {
   langBtnTitle: string;
   fullscreenEnterTitle: string;
   fullscreenExitTitle: string;
+  hideBarsTitle: string;
+  showBarsTitle: string;
   appBrandEmpty: string;
+
+  // Bluetooth MIDI
+  bleMidiBtn: string;
+  bleMidiBtnTitle: string;
+  bleMidiTitle: string;
+  bleMidiDesc: string;
+  bleMidiScanBtn: string;
+  bleMidiOpenIosBtn: string;
+  bleMidiScanning: string;
+  bleMidiDisconnectBtn: string;
+  bleMidiConnectedTo: (name: string) => string;
+  bleMidiNotConnected: string;
+  bleMidiUnsupported: string;
+  bleMidiConnectErr: string;
 
   // QuickKeypad (16-slot Kronos grid)
   gridAria: string;
@@ -174,6 +190,9 @@ export interface Translations {
   browserSubtitle: string;
   openFilesBtn: string;
   openFolderBtn: string;
+  openingFolderStatus: string;
+  openingFilesStatus: string;
+  folderEmptyErr: string;
   autoLoop: string;
   searchPlaceholder: string;
   mergeSamples: (count: number) => string;
@@ -270,7 +289,22 @@ const AR: Translations = {
   langBtnTitle: 'التبديل بين العربية والإنجليزية',
   fullscreenEnterTitle: 'تفعيل وضع الشاشة الكاملة',
   fullscreenExitTitle: 'إنهاء وضع الشاشة الكاملة',
+  hideBarsTitle: 'إخفاء جميع الأشرطة وتكبير مربعات الأصوات لكامل الشاشة',
+  showBarsTitle: 'إظهار الأشرطة العلوية والسفلية',
   appBrandEmpty: 'جوزي ساوند 2',
+
+  bleMidiBtn: 'بلوتوث MIDI',
+  bleMidiBtnTitle: 'الاتصال اللاسلكي بكلافيي عبر Bluetooth MIDI (Yamaha MD-BT01 / CME WIDI)',
+  bleMidiTitle: 'الاتصال اللاسلكي Bluetooth MIDI',
+  bleMidiDesc: 'ابحث عن أجهزة Bluetooth MIDI القريبة مثل Yamaha MD-BT01 أو CME WIDI أو أي أورغ يدعم BLE-MIDI للربط المباشر مع محرك الصوت.',
+  bleMidiScanBtn: 'بحث واتصال بـ Bluetooth MIDI',
+  bleMidiOpenIosBtn: 'فتح قائمة أجهزة بلوتوث MIDI',
+  bleMidiScanning: 'جاري البحث عن أجهزة قريبة...',
+  bleMidiDisconnectBtn: 'قطع الاتصال',
+  bleMidiConnectedTo: (name) => `متصل لاسلكياً: ${name}`,
+  bleMidiNotConnected: 'لا يوجد جهاز بلوتوث MIDI متصل حالياً',
+  bleMidiUnsupported: 'متصفحك الحالي لا يدعم Web Bluetooth API. استخدم تطبيق الأندرويد/الآيفون أو متصفح Chrome/Edge.',
+  bleMidiConnectErr: 'تعذر الاتصال بجهاز بلوتوث MIDI.',
 
   gridAria: 'شبكة أصوات العرض الحي',
   bankPrev: 'البنك السابق',
@@ -415,8 +449,11 @@ const AR: Translations = {
 
   browserTitle: 'متصفح السيتات والملفات',
   browserSubtitle: 'يقرأ ملفات KSC / PCG / KMP / SF2 / WAV بأسمائها الحقيقية دون تحميل العينات في الذاكرة.',
-  openFilesBtn: 'فتح ملفات / سيت',
-  openFolderBtn: 'فتح مجلد عينات',
+  openFilesBtn: 'استيراد صوت مضغوط ZIP / متعدد',
+  openFolderBtn: 'فتح مجلد صوت KMP كامل',
+  openingFolderStatus: 'جاري فتح مجلد العينات وقراءة الملفات...',
+  openingFilesStatus: 'جاري فتح منتقي الملفات المتعددة وZIP...',
+  folderEmptyErr: 'المجلد المحدد لا يحتوي على ملفات KMP أو KSF أو WAV مدعومة.',
   autoLoop: 'تكرار تلقائي',
   searchPlaceholder: 'بحث بالاسم أو البنك...',
   mergeSamples: (c) => `دمج ${c} عينة`,
@@ -516,7 +553,22 @@ const EN: Translations = {
   langBtnTitle: 'Switch language between English and Arabic',
   fullscreenEnterTitle: 'Enter fullscreen mode',
   fullscreenExitTitle: 'Exit fullscreen mode',
+  hideBarsTitle: 'Hide all bars and expand the 16 pads to full screen',
+  showBarsTitle: 'Restore top, bank, and keyboard bars',
   appBrandEmpty: 'Juzisound TSS-2',
+
+  bleMidiBtn: 'BLE MIDI',
+  bleMidiBtnTitle: 'Connect wirelessly via Bluetooth MIDI (Yamaha MD-BT01 / CME WIDI)',
+  bleMidiTitle: 'Wireless Bluetooth MIDI',
+  bleMidiDesc: 'Scan for nearby BLE-MIDI devices such as Yamaha MD-BT01, CME WIDI, or wireless keyboards to connect straight to the audio engine.',
+  bleMidiScanBtn: 'Scan & Connect BLE-MIDI',
+  bleMidiOpenIosBtn: 'Open Bluetooth MIDI Picker',
+  bleMidiScanning: 'Scanning for nearby devices...',
+  bleMidiDisconnectBtn: 'Disconnect',
+  bleMidiConnectedTo: (name) => `Connected wirelessly: ${name}`,
+  bleMidiNotConnected: 'No Bluetooth MIDI device connected',
+  bleMidiUnsupported: 'Web Bluetooth API is not supported here. Use the Android/iOS app or Chrome/Edge.',
+  bleMidiConnectErr: 'Could not connect to the Bluetooth MIDI device.',
 
   gridAria: 'Live Set List 16-Slot Grid',
   bankPrev: 'Previous Bank',
@@ -661,8 +713,11 @@ const EN: Translations = {
 
   browserTitle: 'Korg Kronos / Pa Set & SF2 / WAV Browser',
   browserSubtitle: 'Reads KSC / PCG / KMP / SF2 / WAV with real patch names without loading PCM audio into RAM.',
-  openFilesBtn: 'Open Files / Set',
-  openFolderBtn: 'Open Samples Folder',
+  openFilesBtn: 'Import ZIP / Multi-File',
+  openFolderBtn: 'Open Full KMP Folder',
+  openingFolderStatus: 'Opening sample folder and scanning files...',
+  openingFilesStatus: 'Opening multi-file & ZIP picker...',
+  folderEmptyErr: 'The selected folder contains no supported KMP, KSF, or WAV files.',
   autoLoop: 'Auto Loop',
   searchPlaceholder: 'Search by name or bank...',
   mergeSamples: (c) => `Merge ${c} samples`,

@@ -19,7 +19,12 @@ import type {
   RawPcmImportOptions,
   Sf2PresetHeader,
 } from '../types/sampler';
-import { indexFileListLazily, indexZipLazily } from '../engine/lazyZip';
+import { indexFileListLazily, indexZipLazily, indexZipWithJSZip } from '../engine/lazyZip';
+import {
+  isNativeMobilePlatform,
+  pickNativeDirectoryEntries,
+  pickNativeMultiFiles,
+} from '../engine/nativeFileImport';
 import {
   detectKorgSetFamily,
   parsePaContainerEntries,
@@ -266,7 +271,22 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       setIndexing(true);
       setIndexStatus(t.indexingZip(zipFile.name));
       try {
-        const indexed = await indexZipLazily(zipFile);
+        // Use JSZip directly for KMP+KSF archives up to 100MB for 100% WebView compatibility,
+        // and fall back seamlessly between lazy reader and JSZip for larger archives.
+        let indexed: LazyArchiveEntry[];
+        if (zipFile.size <= 100 * 1024 * 1024) {
+          try {
+            indexed = await indexZipWithJSZip(zipFile);
+          } catch {
+            indexed = await indexZipLazily(zipFile);
+          }
+        } else {
+          try {
+            indexed = await indexZipLazily(zipFile);
+          } catch {
+            indexed = await indexZipWithJSZip(zipFile);
+          }
+        }
         await ingestEntries(zipFile.name, zipFile.size, indexed);
       } catch (err) {
         setError(err instanceof Error ? err.message : t.zipError);
@@ -305,6 +325,62 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] ||
       (files.length === 1 ? files[0].name : t.filesCountLabel(files.length));
     await ingestEntries(label, totalSize, indexed);
+  };
+
+  const handleOpenFolderClick = async () => {
+    setError(null);
+    if (isNativeMobilePlatform()) {
+      setIndexing(true);
+      setIndexStatus(t.openingFolderStatus);
+      try {
+        const res = await pickNativeDirectoryEntries();
+        if (res.cancelled) {
+          setIndexing(false);
+          setIndexStatus(null);
+          return;
+        }
+        if (res.entries.length === 0) {
+          setError(t.folderEmptyErr);
+          setIndexing(false);
+          setIndexStatus(null);
+          return;
+        }
+        await ingestEntries(res.label, res.totalSize, res.entries);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t.indexError);
+        setIndexing(false);
+        setIndexStatus(null);
+      }
+      return;
+    }
+    folderInputRef.current?.click();
+  };
+
+  const handleOpenFilesOrZipClick = async () => {
+    setError(null);
+    if (isNativeMobilePlatform()) {
+      setIndexing(true);
+      setIndexStatus(t.openingFilesStatus);
+      try {
+        const res = await pickNativeMultiFiles();
+        if (res.cancelled) {
+          setIndexing(false);
+          setIndexStatus(null);
+          return;
+        }
+        if (res.files.length > 0) {
+          await handleFiles(res.files);
+          return;
+        }
+        await ingestEntries(res.label, res.totalSize, res.lazyEntries);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t.zipError);
+        setIndexing(false);
+        setIndexStatus(null);
+      }
+      return;
+    }
+    fileInputRef.current?.click();
   };
 
   const toggleSampleSelect = (id: string) => {
@@ -429,24 +505,24 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               {t.browserSubtitle}
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => void handleOpenFolderClick()}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-gradient-to-b from-[#DFBD56] to-[#A6811E] text-[#09090B] text-xs font-bold border border-[#F8E29B] disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>{t.openFilesBtn}</span>
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>{t.openFolderBtn}</span>
             </button>
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => folderInputRef.current?.click()}
+              onClick={() => void handleOpenFilesOrZipClick()}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#4D3F1F] bg-[#121116] text-[#E5C158] hover:border-[#D4AF37] text-xs font-semibold disabled:opacity-50 cursor-pointer whitespace-nowrap"
             >
-              <FolderOpen className="w-3.5 h-3.5" />
-              <span>{t.openFolderBtn}</span>
+              <Upload className="w-3.5 h-3.5" />
+              <span>{t.openFilesBtn}</span>
             </button>
           </div>
         </div>

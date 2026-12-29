@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import type { LazyArchiveEntry } from '../types/sampler';
 
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
@@ -28,7 +29,38 @@ async function inflateRaw(compressed: Uint8Array): Promise<ArrayBuffer> {
       .pipeThrough(new DecompressionStream('deflate-raw'));
     return await new Response(stream).arrayBuffer();
   }
-  throw new Error('متصفحك لا يدعم فك الضغط المتدفق (DecompressionStream). يرجى استخدام Chrome أو Edge أو Safari حديث أو فتح مجلد السيت مباشرة.');
+  throw new Error('DECOMPRESSION_STREAM_UNAVAILABLE');
+}
+
+/**
+ * Full JSZip archive unpacker — works reliably across all Android WebViews,
+ * iOS WKWebView, and browsers even when DecompressionStream is absent.
+ * Entries read bytes lazily via JSZip async('arraybuffer').
+ */
+export async function indexZipWithJSZip(file: File): Promise<LazyArchiveEntry[]> {
+  const buf = await file.arrayBuffer();
+  const zip = await JSZip.loadAsync(buf);
+  const entries: LazyArchiveEntry[] = [];
+  let idx = 0;
+
+  zip.forEach((relativePath, zipObj) => {
+    if (zipObj.dir || relativePath.includes('__MACOSX/')) return;
+    const baseName = getBaseName(relativePath);
+    if (baseName.startsWith('._')) return;
+
+    const capturedObj = zipObj;
+    const capturedIdx = idx++;
+    entries.push({
+      id: `jszip:${capturedIdx}:${relativePath}`,
+      path: relativePath,
+      name: baseName,
+      ext: getExt(relativePath),
+      size: 0,
+      readBytes: async () => await capturedObj.async('arraybuffer'),
+    });
+  });
+
+  return entries;
 }
 
 /**
@@ -169,7 +201,18 @@ export async function indexZipLazily(file: File): Promise<LazyArchiveEntry[]> {
           return rawSlice;
         }
         if (capturedMethod === 8) {
-          return await inflateRaw(new Uint8Array(rawSlice));
+          try {
+            return await inflateRaw(new Uint8Array(rawSlice));
+          } catch {
+            // Fallback to JSZip on older Android/iOS WebViews without DecompressionStream
+            const fullBuf = await file.arrayBuffer();
+            const zip = await JSZip.loadAsync(fullBuf);
+            const target = zip.file(path);
+            if (!target) {
+              throw new Error(`تعذر فك ضغط الملف داخل الأرشيف: ${path}`);
+            }
+            return await target.async('arraybuffer');
+          }
         }
         throw new Error(`طريقة الضغط غير مدعومة (${capturedMethod}) للملف: ${path}`);
       },

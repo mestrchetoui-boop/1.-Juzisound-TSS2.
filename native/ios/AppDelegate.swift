@@ -1,5 +1,6 @@
 import AVFoundation
 import Capacitor
+import CoreAudioKit
 import CoreMIDI
 import UIKit
 import WebKit
@@ -164,7 +165,39 @@ class AppDelegate: UIResponder, UIApplicationDelegate, WKScriptMessageHandler {
                 }
                 markNativeBridgeAvailable()
                 emitConnectedMIDIDevices()
+            } else if action == "bleMidi" {
+                if !midiStarted {
+                    startCoreMIDI()
+                }
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentBluetoothMIDIPicker()
+                }
             }
+        }
+    }
+
+    private func presentBluetoothMIDIPicker() {
+        guard let root = window?.rootViewController else { return }
+        var topVC = root
+        while let presented = topVC.presentedViewController {
+            topVC = presented
+        }
+        let btVC = CABTMIDICentralViewController()
+        let nav = UINavigationController(rootViewController: btVC)
+        btVC.navigationItem.title = "Bluetooth MIDI"
+        btVC.navigationItem.rightBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .done,
+            target: self,
+            action: #selector(dismissBluetoothMIDIPicker)
+        )
+        nav.modalPresentationStyle = .formSheet
+        topVC.present(nav, animated: true, completion: nil)
+    }
+
+    @objc private func dismissBluetoothMIDIPicker() {
+        window?.rootViewController?.dismiss(animated: true) { [weak self] in
+            self?.connectAllMIDISources()
+            self?.emitConnectedMIDIDevices()
         }
     }
 

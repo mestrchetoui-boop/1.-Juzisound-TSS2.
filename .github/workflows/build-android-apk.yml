@@ -48,6 +48,7 @@ jobs:
           RES_DIR="android/app/src/main/res/values"
           mkdir -p "$PKG_DIR" "$RES_DIR"
           cp native/android/MidiBridgePlugin.kt "$PKG_DIR/MidiBridgePlugin.kt"
+          cp native/android/FolderPickerPlugin.java "$PKG_DIR/FolderPickerPlugin.java"
           cp native/android/MainActivity.java "$PKG_DIR/MainActivity.java"
           cp native/android/styles.xml "$RES_DIR/styles.xml"
           MANIFEST="android/app/src/main/AndroidManifest.xml"
@@ -59,10 +60,19 @@ jobs:
             if ! grep -q 'android.software.midi' "$MANIFEST"; then
               sed -i 's/<application/<uses-feature android:name="android.software.midi" android:required="false" \/>\n    <uses-feature android:name="android.hardware.usb.host" android:required="false" \/>\n    <application/' "$MANIFEST"
             fi
+            if ! grep -q 'android.hardware.bluetooth_le' "$MANIFEST"; then
+              sed -i 's/<application/<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" \/>\n    <application/' "$MANIFEST"
+            fi
+            if ! grep -q 'READ_MEDIA_AUDIO' "$MANIFEST"; then
+              sed -i 's/<application/<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" \/>\n    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" \/>\n    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" \/>\n    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" \/>\n    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" \/>\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" \/>\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" \/>\n    <application/' "$MANIFEST"
+            fi
           fi
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" "$GRADLE_FILE"
+            if ! grep -q 'androidx.documentfile:documentfile' "$GRADLE_FILE"; then
+              sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$GRADLE_FILE"
+            fi
           fi
 
       - name: Generate Android launcher icons from public/app-icon.png

@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bluetooth,
+  ChevronDown,
+  ChevronUp,
   Columns2,
   Crosshair,
   Download,
@@ -41,6 +44,12 @@ import {
   extractSf2Instrument,
 } from './engine/importer';
 import { MidiManager } from './engine/midiManager';
+import {
+  BleMidiManager,
+  isIosNativeBleMidiAvailable,
+  isWebBluetoothSupported,
+  type BleMidiState,
+} from './engine/bleMidi';
 import { midiToNoteName } from './engine/maqamat';
 import {
   deleteInstrument,
@@ -85,6 +94,7 @@ import { LiveKeyboard } from './components/LiveKeyboard';
 import { OfflineBadge, PWAInstallButton } from './components/PWAInstallButton';
 import { formatKronosBankSlot, QuickKeypad } from './components/QuickKeypad';
 import { SetBrowserPanel } from './components/SetBrowserPanel';
+import { BleMidiModal } from './components/BleMidiModal';
 import { VolumeHudOverlay, type VolumeHudChannel } from './components/VolumeHudOverlay';
 import { VUMeterCanvas } from './components/VUMeterCanvas';
 import { useI18n } from './i18n/translations';
@@ -129,6 +139,18 @@ export default function App() {
   const autoSaveTimerRef = useRef<number | null>(null);
 
   const [view, setView] = useState<WorkspaceView>('live');
+  const [hideAllBars, setHideAllBars] = useState<boolean>(false);
+  const [bleModalOpen, setBleModalOpen] = useState<boolean>(false);
+  const bleMidiRef = useRef<BleMidiManager | null>(null);
+  const [bleState, setBleState] = useState<BleMidiState>(() => ({
+    supported: isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
+    isIosNative: isIosNativeBleMidiAvailable(),
+    scanning: false,
+    connected: false,
+    deviceName: null,
+    lastMessage: '',
+    error: null,
+  }));
   const [showScale, setShowScale] = useState<boolean>(() => readBoolPref(PREF_SHOW_SCALE_KEY, true));
   const [showKeys, setShowKeys] = useState<boolean>(() => readBoolPref(PREF_SHOW_KEYS_KEY, true));
   const [instruments, setInstruments] = useState<SavedInstrument[]>([]);
@@ -626,7 +648,30 @@ export default function App() {
     midiRef.current = midi;
     void midi.connect();
 
+    const bleMidi = new BleMidiManager(
+      (bytes, deviceName) => {
+        midi.handleRawBytes(bytes);
+        setMidiState((prev) => {
+          if (prev.connected && prev.inputs.some((i) => i.name === deviceName)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            supported: true,
+            connected: true,
+            error: null,
+            inputs: prev.inputs.some((i) => i.name === deviceName)
+              ? prev.inputs
+              : [{ id: `ble-${deviceName}`, name: deviceName, manufacturer: 'BLE-MIDI' }, ...prev.inputs],
+          };
+        });
+      },
+      (nextBle) => setBleState(nextBle)
+    );
+    bleMidiRef.current = bleMidi;
+
     return () => {
+      bleMidi.dispose();
       midi.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1289,11 +1334,42 @@ export default function App() {
         isLive ? 'h-screen h-[100dvh] overflow-hidden' : 'min-h-screen min-h-[100dvh]'
       }`}
     >
-      {/* Korg Kronos Top Header & LCD Display */}
+      {/* Floating Restore Arrow Button (▼) when all bars are hidden in Live mode */}
+      {hideAllBars && isLive && (
+        <button
+          type="button"
+          onClick={() => setHideAllBars(false)}
+          title={t.showBarsTitle}
+          aria-label={t.showBarsTitle}
+          className={`fixed top-2 ${isRtl ? 'left-2' : 'right-2'} z-40 w-9 h-9 rounded-full border border-[#F5D67A]/90 bg-[#0D0D12]/85 hover:bg-[#1E180B] text-[#FDE68A] shadow-[0_4px_18px_rgba(0,0,0,0.85)] backdrop-blur-sm flex items-center justify-center cursor-pointer transition-transform active:scale-95`}
+        >
+          <ChevronDown className="w-5 h-5" />
+        </button>
+      )}
+
+      {/* Korg Kronos Top Header & LCD Display — Single Horizontal Scrollable Row */}
+      {!(hideAllBars && isLive) && (
       <header className="shrink-0 z-30 kronos-header w-full">
-        <div className="w-full px-2 sm:px-3 py-1 flex items-center justify-between gap-1.5 sm:gap-2">
+        <div
+          className="w-full px-2 sm:px-3 py-1 flex flex-nowrap items-center gap-2 overflow-x-auto no-scrollbar"
+          style={{ WebkitOverflowScrolling: 'touch' }}
+        >
+          {/* Hide All Bars Toggle Arrow (▲) */}
+          <button
+            type="button"
+            onClick={() => {
+              setView('live');
+              setHideAllBars(true);
+            }}
+            title={t.hideBarsTitle}
+            aria-label={t.hideBarsTitle}
+            className="flex items-center justify-center h-9 landscape:h-8 w-8 rounded border border-[#5D491F] bg-[#17130A] hover:border-[#F5D67A] text-[#FDE68A] shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+          >
+            <ChevronUp className="w-4 h-4" />
+          </button>
+
           {/* Kronos LCD Readout: Bank/Slot + Large Sound Name + Live VU Meter */}
-          <div className="kronos-lcd rounded-md px-2 sm:px-3 py-1 flex items-center justify-between gap-2 min-w-0 flex-1 max-w-[540px]">
+          <div className="kronos-lcd rounded-md px-2 sm:px-3 py-1 flex items-center justify-between gap-2 min-w-[210px] sm:min-w-[280px] shrink-0 flex-1 max-w-[460px]">
             <button
               type="button"
               onClick={() => setView('live')}
@@ -1338,8 +1414,8 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Kronos Function Buttons: Compact Solo/Lower Volume HUD Triggers + Scale/Keys + Lang + MIDI + Articulation + FX + Sets + Library */}
-          <div className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar">
+          {/* Right Kronos Function Buttons: Single Non-Wrapping Row (scrollable) */}
+          <div className="flex flex-nowrap items-center gap-2 shrink-0">
             {/* Compact Solo (Upper) Volume Trigger */}
             <button
               type="button"
@@ -1400,7 +1476,7 @@ export default function App() {
               }}
               aria-pressed={showKeys}
               title={t.keysToggleTitle}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                 showKeys
                   ? 'border-[#D4AF37] bg-[#241C09] text-[#FDE68A]'
                   : 'border-[#3F404A] bg-[#121217] text-[#9CA3AF] hover:border-[#7B7D8A]'
@@ -1415,7 +1491,7 @@ export default function App() {
               type="button"
               onClick={toggleLang}
               title={t.langBtnTitle}
-              className="flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border border-[#5D491F] bg-[#17130A] hover:border-[#F5D67A] text-[#F5D67A] text-[10px] sm:text-[11px] font-mono font-extrabold whitespace-nowrap cursor-pointer transition-colors"
+              className="flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border border-[#5D491F] bg-[#17130A] hover:border-[#F5D67A] text-[#F5D67A] text-[10px] sm:text-[11px] font-mono font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
               dir="ltr"
             >
               <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -1427,7 +1503,7 @@ export default function App() {
               type="button"
               onClick={() => midiRef.current?.reconnect()}
               title={localizedMidiStatus}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[10px] sm:text-[11px] font-mono font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[10px] sm:text-[11px] font-mono font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 midiState.connected
                   ? 'border-[#34D399]/70 bg-[#0B2219] text-[#A7F3D0]'
                   : 'border-[#3F404A] bg-[#121217] text-[#9CA3AF] hover:border-[#7B7D8A]'
@@ -1435,9 +1511,24 @@ export default function App() {
               dir="ltr"
             >
               <Usb className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden 2xl:inline">
+              <span>
                 {midiState.connected ? t.midiConnectedShort : t.midiDisconnectedShort}
               </span>
+            </button>
+
+            {/* Wireless Bluetooth MIDI (BLE-MIDI) Button */}
+            <button
+              type="button"
+              onClick={() => setBleModalOpen(true)}
+              title={t.bleMidiBtnTitle}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2.5 rounded border text-[10px] sm:text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                bleState.connected
+                  ? 'border-[#34D399] bg-[#0B2A20] text-[#A7F3D0] shadow-[0_0_10px_rgba(52,211,153,0.45)]'
+                  : 'border-[#1E6078] bg-[#07161E] text-[#67E8F9] hover:border-[#22D3EE]'
+              }`}
+            >
+              <Bluetooth className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.bleMidiBtn}</span>
             </button>
 
             {/* Super Articulation (linked with Mod Wheel CC1) */}
@@ -1446,7 +1537,7 @@ export default function App() {
               onClick={handleToggleSuperArt}
               aria-pressed={superArtEnabled || modWheelActive}
               title={t.superArtTitle}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                 superArtEnabled || modWheelActive
                   ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FFFBEB] text-[#090704] shadow-[0_0_14px_rgba(245,158,11,0.65)]'
                   : 'bg-gradient-to-b from-[#242016] to-[#13110C] border-[#786026] text-[#F5D67A] hover:border-[#F59E0B]'
@@ -1461,7 +1552,7 @@ export default function App() {
               type="button"
               onClick={() => setView(view === 'fx' ? 'live' : 'fx')}
               title={t.fxBtn}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
                 view === 'fx'
                   ? 'bg-gradient-to-b from-[#FBBF24] to-[#B45309] border-[#FEF08A] text-[#090704] shadow-[0_0_12px_rgba(245,158,11,0.45)]'
                   : 'bg-gradient-to-b from-[#27272E] to-[#141418] border-[#66604E] text-[#F5EFE0] hover:border-[#F59E0B]'
@@ -1477,7 +1568,7 @@ export default function App() {
               type="button"
               onClick={() => setView(view === 'browser' ? 'live' : 'browser')}
               title={t.setsBtn}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 view === 'browser'
                   ? 'bg-[#D4AF37] border-[#F8E29B] text-[#09090B]'
                   : 'bg-[#121217] border-[#3F404A] text-[#D1D5DB] hover:border-[#D4AF37]'
@@ -1492,7 +1583,7 @@ export default function App() {
               type="button"
               onClick={() => setView(view === 'library' ? 'live' : 'library')}
               title={t.libraryBtn(instruments.length)}
-              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 view === 'library'
                   ? 'bg-[#D4AF37] border-[#F8E29B] text-[#09090B]'
                   : 'bg-[#121217] border-[#3F404A] text-[#D1D5DB] hover:border-[#D4AF37]'
@@ -1515,7 +1606,7 @@ export default function App() {
               <span className="hidden sm:inline">{t.exportSetTopBtn}</span>
             </button>
 
-            <div className="hidden 2xl:flex">
+            <div className="hidden 2xl:flex shrink-0">
               <PWAInstallButton />
             </div>
 
@@ -1536,6 +1627,7 @@ export default function App() {
           </div>
         </div>
       </header>
+      )}
 
       {/* Main Content Area (edge-to-edge on live stage) */}
       <main
@@ -1564,7 +1656,8 @@ export default function App() {
               activeInstrumentId={activeInstrumentId}
               tashreeqCents={tashreeqCents}
               showScale={showScale}
-              expandedMode={expandedMode}
+              expandedMode={expandedMode || hideAllBars}
+              hideBankBar={hideAllBars}
               onToggleTashreeq={handleToggleTashreeq}
               onResetTashreeq={handleResetTashreeq}
               onSelectInstrument={(id) => void selectSavedInstrument(id)}
@@ -1572,8 +1665,8 @@ export default function App() {
               onRenameInstrument={openRenameModal}
             />
 
-            {/* Bottom Keyboard Dock (hidden when showKeys is false so 4x4 grid expands to 85%+ height!) */}
-            {showKeys && (
+            {/* Bottom Keyboard Dock (hidden when showKeys is false or all bars are hidden so 4x4 grid fills 100% height!) */}
+            {showKeys && !hideAllBars && (
               <div className="kronos-panel rounded-lg shrink-0 overflow-hidden">
                 <div
                   className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 px-2 py-1 bg-gradient-to-b from-[#1E1F25] to-[#121216] border-b border-[#34343C]"
@@ -2782,6 +2875,16 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <BleMidiModal
+        open={bleModalOpen}
+        bleState={bleState}
+        midiConnected={midiState.connected}
+        midiDeviceNames={midiState.inputs.map((i) => i.name).join(', ')}
+        onScanAndConnect={() => void bleMidiRef.current?.scanAndConnect()}
+        onDisconnect={() => bleMidiRef.current?.disconnect()}
+        onClose={() => setBleModalOpen(false)}
+      />
 
       <VolumeHudOverlay
         channel={volumeHudChannel}

@@ -119,6 +119,7 @@ interface QuickKeypadProps {
   tashreeqCents: number[];
   showScale: boolean;
   expandedMode: boolean;
+  hideBankBar?: boolean;
   onToggleTashreeq: (pc: number) => void;
   onResetTashreeq: () => void;
   onSelectInstrument: (id: string) => void;
@@ -138,6 +139,7 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
   tashreeqCents,
   showScale,
   expandedMode,
+  hideBankBar = false,
   onToggleTashreeq,
   onResetTashreeq,
   onSelectInstrument,
@@ -226,6 +228,7 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
       aria-label={t.gridAria}
     >
       {/* Bank Tabs Strip (U-A..U-D + Bank - / +) + Optional Compact 1-Octave Tashreeq */}
+      {!hideBankBar && (
       <div
         className={`kronos-panel rounded-lg px-2 ${
           showScale ? 'py-1.5' : 'py-1'
@@ -294,6 +297,7 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Center Stage: 16 Vibrant Color-Coded 3D Slots (4x4 Landscape/Wide, 2x8 Portrait) */}
       <div

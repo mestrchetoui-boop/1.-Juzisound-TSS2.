@@ -136,7 +136,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             ONLY_ACTIVE_ARCH=NO \
-            OTHER_LDFLAGS='$(inherited) -framework CoreMIDI -framework AVFoundation' \
+            OTHER_LDFLAGS='$(inherited) -framework CoreMIDI -framework CoreAudioKit -framework AVFoundation' \
             clean build
 
       - name: Package unsigned .IPA for E-Sign / Sideloadly / AltStore
