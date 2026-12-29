@@ -1,14 +1,81 @@
+import { Capacitor } from '@capacitor/core';
+
 export const LIVE_OTA_BASE_URL = 'https://mestrchetoui-boop.github.io/1.-Juzisound-TSS2./';
 export const RAW_VERSION_URL =
   'https://raw.githubusercontent.com/mestrchetoui-boop/1.-Juzisound-TSS2./main/public/version.json';
+export const APK_DOWNLOAD_URL =
+  'https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest/download/Korg-Yamaha-Pro-Latest.apk';
 export const LIVE_OTA_CACHE_NAME = 'juzisound-live-ota-v1';
 export const OTA_VERSION_STORAGE_KEY = 'juzisound_ota_installed_version';
 
 export interface RemoteVersionInfo {
   version: string;
+  releaseNotes?: string;
+  apkDownloadUrl?: string;
+  webUrl?: string;
   notes?: string;
   notesEn?: string;
   otaBaseUrl?: string;
+}
+
+export function isNativeAndroidApp(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+export function triggerAndroidApkDownload(rawUrl?: string): string {
+  const safeUrl =
+    rawUrl && /^https:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : APK_DOWNLOAD_URL;
+  const anchor = document.createElement('a');
+  anchor.href = safeUrl;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.setAttribute('download', 'Korg-Yamaha-Pro-Latest.apk');
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  return safeUrl;
+}
+
+/**
+ * Clears Web/PWA Cache Storage & forces a clean reload so Safari/Web users
+ * immediately load the latest version, while NEVER touching IndexedDB ("juzisound_tss2_db").
+ */
+export async function clearWebCachesAndReload(newVersion?: string): Promise<void> {
+  if (newVersion) {
+    try {
+      window.localStorage.setItem(OTA_VERSION_STORAGE_KEY, newVersion.replace(/^v/i, ''));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (typeof caches !== 'undefined') {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key)));
+    } catch {
+      // ignore cache deletion errors
+    }
+  }
+  if ('serviceWorker' in navigator) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(
+        regs.map(async (reg) => {
+          reg.waiting?.postMessage({ type: 'SKIP_WAITING' });
+          await reg.unregister().catch(() => {});
+        })
+      );
+    } catch {
+      // ignore SW errors
+    }
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set('v', (newVersion || String(Date.now())).replace(/^v/i, ''));
+  window.location.replace(url.toString());
 }
 
 interface OtaManifest {
@@ -94,8 +161,8 @@ function inferContentType(path: string, remoteHeader: string | null): string {
 export async function fetchRemoteVersionInfo(allowLocalFallback: boolean): Promise<RemoteVersionInfo | null> {
   const bust = `?t=${Date.now()}`;
   const candidates = [
-    `${RAW_VERSION_URL}${bust}`,
     `${LIVE_OTA_BASE_URL}version.json${bust}`,
+    `${RAW_VERSION_URL}${bust}`,
   ];
   if (allowLocalFallback) {
     candidates.push(`./version.json${bust}`);

@@ -103,6 +103,7 @@ export interface Translations {
   appVersionLabel: string;
   indexedDbSafeNote: string;
   checkUpdates: string;
+  checkUpdatesTopShort: string;
   checkingUpdates: string;
 
   // Update Modal
@@ -113,6 +114,9 @@ export interface Translations {
   downloadUpdateNow: string;
   otaUpdatingLabel: (pct: number) => string;
   otaUpdateComplete: string;
+  apkDownloadReadyLabel: string;
+  apkDownloadStartedMsg: string;
+  webClearingCacheLabel: string;
   otaUpdateFailed: string;
   otaCacheUnavailable: string;
   otaRetryBtn: string;
@@ -368,16 +372,20 @@ const AR: Translations = {
   appVersionLabel: 'إصدار التطبيق:',
   indexedDbSafeNote: 'قاعدة بيانات الأصوات مستقلة وآمنة ولن تُمسح عند التحديث.',
   checkUpdates: 'فحص التحديثات',
+  checkUpdatesTopShort: 'فحص التحديثات',
   checkingUpdates: 'جاري الفحص...',
 
-  updateAvailableTitle: 'يتوفر تحديث جديد',
+  updateAvailableTitle: '✨ يتوفر تحديث جديد للتطبيق!',
   updateCurrentLabel: 'الإصدار الحالي',
   updateLatestLabel: 'الإصدار الجديد',
   updateNotesLabel: 'تفاصيل التحديث',
-  downloadUpdateNow: 'تحديث التطبيق الآن',
-  otaUpdatingLabel: (pct) => `جاري تنزيل التحديث داخل التطبيق... ${pct}%`,
-  otaUpdateComplete: 'اكتمل التحديث! جاري إعادة تشغيل الواجهة...',
-  otaUpdateFailed: 'تعذر تنزيل التحديث داخل التطبيق. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.',
+  downloadUpdateNow: '🚀 تحديث الآن',
+  otaUpdatingLabel: (pct) => `جاري تجهيز التحديث... ${pct}%`,
+  otaUpdateComplete: 'تم تحديث الكاش! جاري إعادة التحميل...',
+  apkDownloadReadyLabel: 'بدأ تحميل ملف التحديث (APK) — ثبّته فوق التطبيق للحفاظ على كل أصواتك.',
+  apkDownloadStartedMsg: 'بدأ تحميل ملف Korg-Yamaha-Pro-Latest.apk. ثبّته فوق التطبيق ولن تُمسح أصواتك.',
+  webClearingCacheLabel: 'جاري مسح الكاش القديم وتحميل الإصدار الجديد...',
+  otaUpdateFailed: 'تعذر تحديث التطبيق. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.',
   otaCacheUnavailable: 'التخزين المؤقت للتحديث غير متاح على هذا الجهاز حالياً.',
   otaRetryBtn: 'إعادة المحاولة',
   closeBtn: 'إغلاق',
@@ -632,16 +640,20 @@ const EN: Translations = {
   appVersionLabel: 'App Version:',
   indexedDbSafeNote: 'Your saved sound library is stored separately and will never be erased during updates.',
   checkUpdates: 'Check for Updates',
+  checkUpdatesTopShort: 'Updates',
   checkingUpdates: 'Checking...',
 
-  updateAvailableTitle: 'Update Available',
+  updateAvailableTitle: '✨ New App Update Available!',
   updateCurrentLabel: 'Current Version',
   updateLatestLabel: 'New Version',
   updateNotesLabel: 'Release Notes',
-  downloadUpdateNow: 'Update App Now',
-  otaUpdatingLabel: (pct) => `Downloading in-app update... ${pct}%`,
-  otaUpdateComplete: 'Update complete! Reloading interface...',
-  otaUpdateFailed: 'Failed to sync the in-app update. Check your internet connection and retry.',
+  downloadUpdateNow: '🚀 Update Now',
+  otaUpdatingLabel: (pct) => `Preparing update... ${pct}%`,
+  otaUpdateComplete: 'Cache cleared! Reloading latest version...',
+  apkDownloadReadyLabel: 'Downloading Korg-Yamaha-Pro-Latest.apk — install over current app to keep all sounds.',
+  apkDownloadStartedMsg: 'Downloading Korg-Yamaha-Pro-Latest.apk. Install over the app to keep all your sounds.',
+  webClearingCacheLabel: 'Clearing old cache & loading the new version...',
+  otaUpdateFailed: 'Failed to update the app. Check your internet connection and retry.',
   otaCacheUnavailable: 'In-app update cache is unavailable on this WebView.',
   otaRetryBtn: 'Retry',
   closeBtn: 'Close',

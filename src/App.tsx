@@ -68,10 +68,13 @@ import {
 } from './engine/sampleDB';
 import type { Sf2LazyIndex } from './engine/sf2Parser';
 import {
+  APK_DOWNLOAD_URL,
+  clearWebCachesAndReload,
   compareSemver,
   fetchRemoteVersionInfo,
   getEffectiveAppVersion,
-  performLiveOtaSync,
+  isNativeAndroidApp,
+  triggerAndroidApkDownload,
   type OtaSyncProgress,
   type RemoteVersionInfo,
 } from './engine/liveOta';
@@ -980,17 +983,26 @@ export default function App() {
     if (!updateModal || otaSyncing) return;
     setOtaError(null);
     setOtaDone(false);
+
+    if (isNativeAndroidApp()) {
+      try {
+        setOtaProgress({ percent: 100, completed: 1, total: 1, currentFile: 'Korg-Yamaha-Pro-Latest.apk' });
+        triggerAndroidApkDownload(updateModal.apkDownloadUrl || APK_DOWNLOAD_URL);
+        setOtaDone(true);
+        showToast(t.apkDownloadStartedMsg);
+      } catch {
+        setOtaError(t.otaUpdateFailed);
+      }
+      return;
+    }
+
     setOtaSyncing(true);
-    setOtaProgress({ percent: 0, completed: 0, total: 1, currentFile: 'ota-manifest.json' });
+    setOtaProgress({ percent: 45, completed: 1, total: 2, currentFile: 'cache' });
     try {
-      await performLiveOtaSync(updateModal, (p) => {
-        setOtaProgress(p);
-      });
+      await new Promise((resolve) => window.setTimeout(resolve, 180));
+      setOtaProgress({ percent: 100, completed: 2, total: 2, currentFile: 'reload' });
       setOtaDone(true);
-      setOtaSyncing(false);
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 650);
+      await clearWebCachesAndReload(updateModal.version);
     } catch (err) {
       setOtaSyncing(false);
       const code = err instanceof Error ? err.message : '';
@@ -1002,7 +1014,7 @@ export default function App() {
         setOtaError(t.otaUpdateFailed);
       }
     }
-  }, [otaSyncing, t, updateModal]);
+  }, [otaSyncing, showToast, t, updateModal]);
 
   // Automatic silent OTA check when the app opens with internet access
   useEffect(() => {
@@ -1679,6 +1691,19 @@ export default function App() {
             >
               <Package className="w-3.5 h-3.5 shrink-0 text-[#FBBF24]" />
               <span className="hidden sm:inline">{t.exportSetTopBtn}</span>
+            </button>
+
+            {/* Prominent Check Updates Button in Scrollable Top Bar */}
+            <button
+              type="button"
+              disabled={updateBusy}
+              onClick={() => void handleCheckForUpdates(false)}
+              title={t.checkUpdates}
+              aria-label={t.checkUpdates}
+              className="flex items-center gap-1 h-9 landscape:h-8 px-2 sm:px-2.5 rounded border border-[#786026] bg-[#18140A] hover:border-[#F5D67A] disabled:opacity-50 text-[#FDE68A] text-[11px] font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 shrink-0 text-[#FBBF24] ${updateBusy ? 'animate-spin' : ''}`} />
+              <span>{updateBusy ? t.checkingUpdates : t.checkUpdatesTopShort}</span>
             </button>
 
             <div className="hidden 2xl:flex shrink-0">
@@ -2897,8 +2922,8 @@ export default function App() {
               <div className="font-bold text-[#D4AF37] mb-1">{t.updateNotesLabel}</div>
               <p className="text-[#E8E2CF] leading-relaxed">
                 {lang === 'en'
-                  ? updateModal.notesEn || updateModal.notes || ''
-                  : updateModal.notes || updateModal.notesEn || ''}
+                  ? updateModal.notesEn || updateModal.releaseNotes || updateModal.notes || ''
+                  : updateModal.releaseNotes || updateModal.notes || updateModal.notesEn || ''}
               </p>
             </div>
 
@@ -2906,7 +2931,13 @@ export default function App() {
               <div className="rounded-md border border-[#5D491F] bg-[#0C0B08] p-3 flex flex-col gap-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-bold text-[#F5D67A]">
-                    {otaDone ? t.otaUpdateComplete : t.otaUpdatingLabel(otaProgress?.percent ?? 0)}
+                    {otaDone
+                      ? isNativeAndroidApp()
+                        ? t.apkDownloadReadyLabel
+                        : t.otaUpdateComplete
+                      : isNativeAndroidApp()
+                        ? t.otaUpdatingLabel(otaProgress?.percent ?? 0)
+                        : t.webClearingCacheLabel}
                   </span>
                   <span className="font-mono text-[#FEF08A]" dir="ltr">
                     {otaProgress?.percent ?? 0}%

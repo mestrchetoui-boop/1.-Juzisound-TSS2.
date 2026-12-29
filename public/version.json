@@ -1,7 +1,9 @@
 {
   "version": "1.0.1",
-  "notes": "تحسين محرك الصوت لمنع التقطيع على الأندرويد + دعم اختيار عدة ملفات ومجلد عينات KMP/KSF + أيقونة التطبيق الرسمية + التحديث الحي الداخلي وميزة تثبيت وإيقاف الأرضية.",
-  "notesEn": "Optimized audio engine for low-end Android + multi-file & folder KMP/KSF import + official Kronos app icon + in-app live OTA sync and Lower Hold / Stop Lower.",
+  "releaseNotes": "تحديث جديد: إضافة البلوتوث MIDI وتحسين قراءة سيتات الكرونوس بدون استهلاك الرام",
+  "apkDownloadUrl": "https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest/download/Korg-Yamaha-Pro-Latest.apk",
+  "webUrl": "https://mestrchetoui-boop.github.io/1.-Juzisound-TSS2./",
+  "notes": "تحديث جديد: إضافة البلوتوث MIDI وتحسين قراءة سيتات الكرونوس بدون استهلاك الرام",
+  "notesEn": "New update: Wireless Bluetooth MIDI support & zero-OOM streaming Korg Kronos set importer.",
   "otaBaseUrl": "https://mestrchetoui-boop.github.io/1.-Juzisound-TSS2./"
 }
-

@@ -6,6 +6,10 @@ on:
     branches: [ main, master ]
     tags: [ 'v*' ]
 
+permissions:
+  contents: write
+  actions: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -24,6 +28,24 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      - name: Auto-increment app version
+        id: version
+        run: |
+          NEW_VER=$(node -e "
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('public/version.json', 'utf8'));
+            const parts = String(p.version || '1.0.1').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+            const major = parts[0] || 1;
+            const minor = parts[1] || 0;
+            const curPatch = parts[2] || 0;
+            const runNum = parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10) || 1;
+            const nextPatch = Math.max(curPatch + 1, runNum);
+            console.log(major + '.' + minor + '.' + nextPatch);
+          ")
+          echo "new_version=$NEW_VER" >> "$GITHUB_OUTPUT"
+          echo "NEW_VER=$NEW_VER" >> "$GITHUB_ENV"
+          echo "Building version: $NEW_VER"
 
       - name: Install web dependencies & build offline bundle
         run: |
@@ -73,6 +95,7 @@ jobs:
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" "$GRADLE_FILE"
+            sed -i "s/versionName \"[^\"]*\"/versionName \"${NEW_VER}\"/" "$GRADLE_FILE"
             if ! grep -q 'androidx.documentfile:documentfile' "$GRADLE_FILE"; then
               sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$GRADLE_FILE"
             fi
@@ -152,7 +175,7 @@ jobs:
           BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT/build-tools/"* | sort -V | tail -n 1)
           UNSIGNED="android/app/build/outputs/apk/release/app-release-unsigned.apk"
           ALIGNED="Juzisound-TSS2-aligned.apk"
-          FINAL="Juzisound-TSS2-Android.apk"
+          FINAL="Korg-Yamaha-Pro-Latest.apk"
           "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED" "$ALIGNED"
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$USE_KEYSTORE" \
@@ -164,9 +187,57 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --print-certs "$FINAL"
           rm -f "$ALIGNED"
 
+      - name: Update public/version.json & commit to repository
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        run: |
+          node -e "
+            const fs = require('fs');
+            const file = 'public/version.json';
+            const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const ver = process.env.NEW_VER;
+            const apkUrl = 'https://github.com/${{ github.repository }}/releases/latest/download/Korg-Yamaha-Pro-Latest.apk';
+            const webUrl = 'https://mestrchetoui-boop.github.io/1.-Juzisound-TSS2./';
+            data.version = ver;
+            data.apkDownloadUrl = apkUrl;
+            data.webUrl = webUrl;
+            data.otaBaseUrl = webUrl;
+            if (!data.releaseNotes) {
+              data.releaseNotes = 'تحديث جديد: إضافة البلوتوث MIDI وتحسين قراءة سيتات الكرونوس بدون استهلاك الرام';
+            }
+            data.notes = data.releaseNotes;
+            fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
+          "
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump version.json to v${NEW_VER} [skip ci]"
+            git pull --rebase origin "${GITHUB_REF_NAME}" || true
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+
+      - name: Publish Korg-Yamaha-Pro-Latest.apk to GitHub Releases (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES=$(node -e "const d = JSON.parse(require('fs').readFileSync('public/version.json','utf8')); console.log(d.releaseNotes || d.notes || 'Latest Android APK Release');")
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Korg-Yamaha-Pro-Latest.apk public/version.json --clobber
+            gh release edit latest --title "Latest Android Release (v${NEW_VER})" --notes "$NOTES" --latest
+          else
+            gh release create latest Korg-Yamaha-Pro-Latest.apk public/version.json --title "Latest Android Release (v${NEW_VER})" --notes "$NOTES" --latest
+          fi
+
+      - name: Trigger GitHub Pages deploy so live version.json matches new APK
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run deploy-pages.yml --ref "${GITHUB_REF_NAME}" || true
+
       - name: Upload signed APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Juzisound-TSS2-Android-APK
-          path: Juzisound-TSS2-Android.apk
+          name: Korg-Yamaha-Pro-Latest
+          path: Korg-Yamaha-Pro-Latest.apk
           retention-days: 30
