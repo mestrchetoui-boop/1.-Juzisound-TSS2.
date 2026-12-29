@@ -19,6 +19,7 @@ interface ActiveVoice {
   rawNote: number;
   velocity: number;
   gainScale: number;
+  isLowerHold: boolean;
   isReleasing: boolean;
   isDisconnected: boolean;
   cleanupTimerId: number | null;
@@ -75,7 +76,11 @@ export class JuzisoundAudioEngine {
   private loaded: LoadedInstrument | null = null;
   private layerLoaded: LoadedInstrument | null = null;
   private layerVolume = 0.65;
-  private masterVolume = 0.85;
+  private lowerLoaded: LoadedInstrument | null = null;
+  private lowerVolume = 0.78;
+  private lowerLocked = false;
+  private upperVolume = 0.85;
+  private masterVolume = 1.0;
   private settings: InstrumentSettings = {
     attackMs: 10,
     releaseMs: 280,
@@ -85,10 +90,17 @@ export class JuzisoundAudioEngine {
     warmEqEnabled: true,
     glideMs: 45,
     playMode: 'mono',
+    transpose: 0,
     octaveShift: 0,
     pitchBendRange: 2,
     layerInstrumentId: null,
     layerVolume: 0.65,
+    splitEnabled: false,
+    splitPoint: 60,
+    lowerInstrumentId: null,
+    lowerVolume: 0.78,
+    lowerOctave: 0,
+    lowerHold: false,
   };
 
   private tashreeqCents: number[] = new Array(12).fill(0);
@@ -102,6 +114,8 @@ export class JuzisoundAudioEngine {
   private monoNoteStack: Array<{ rawNote: number; velocity: number }> = [];
   private polyVoices: Map<number, ActiveVoice> = new Map();
   private layerPolyVoices: Map<number, ActiveVoice> = new Map();
+  private lowerVoices: Map<number, ActiveVoice> = new Map();
+  private heldLowerNotes: Set<number> = new Set();
   private sustainedNotes: Set<number> = new Set();
 
   private activeVoicesList: ActiveVoice[] = [];
@@ -343,17 +357,84 @@ export class JuzisoundAudioEngine {
       if (v.isReleasing) return;
       const velScale = Math.pow(Math.max(0.08, v.velocity / 127), 1.35);
       const zoneGain = Math.pow(10, (v.zone.gainDb || 0) / 20);
-      v.gainScale = this.layerVolume;
-      v.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * this.layerVolume), now, 0.02);
+      v.gainScale = this.layerVolume * this.upperVolume;
+      v.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * v.gainScale), now, 0.02);
     };
     if (this.layerMonoVoice) updateGain(this.layerMonoVoice);
     for (const v of this.layerPolyVoices.values()) updateGain(v);
   }
 
+  public getLowerInstrument(): LoadedInstrument | null {
+    return this.lowerLoaded;
+  }
+
+  public setLowerInstrument(loaded: LoadedInstrument | null): void {
+    this.stopLower();
+    this.lowerLoaded = loaded;
+    this.emitTelemetry();
+  }
+
+  /** Smoothly fades out ONLY the left-hand (Lower) voices over 20ms without touching Upper. */
+  public stopLower(): void {
+    const hadAny = this.lowerVoices.size > 0 || this.heldLowerNotes.size > 0;
+    for (const [note, v] of this.lowerVoices.entries()) {
+      this.sustainedNotes.delete(note);
+      this.releaseVoice(v, true, 0.02);
+    }
+    this.lowerVoices.clear();
+    this.heldLowerNotes.clear();
+    if (hadAny) this.emitTelemetry();
+  }
+
+  private releaseUnheldLowerVoices(relSec = 0.025): void {
+    for (const [note, v] of Array.from(this.lowerVoices.entries())) {
+      if (!this.heldLowerNotes.has(note)) {
+        this.releaseVoice(v, true, relSec);
+        this.lowerVoices.delete(note);
+      }
+    }
+  }
+
+  public setLowerLocked(locked: boolean): void {
+    this.lowerLocked = locked;
+  }
+
+  public isLowerLocked(): boolean {
+    return this.lowerLocked;
+  }
+
+  public getLowerVolume(): number {
+    return this.lowerVolume;
+  }
+
+  public setLowerVolume(vol: number): void {
+    this.lowerVolume = Math.max(0, Math.min(1.2, vol));
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const v of this.lowerVoices.values()) {
+      if (v.isReleasing) continue;
+      const velScale = Math.pow(Math.max(0.08, v.velocity / 127), 1.35);
+      const zoneGain = Math.pow(10, (v.zone.gainDb || 0) / 20);
+      v.gainScale = this.lowerVolume;
+      v.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * this.lowerVolume), now, 0.02);
+    }
+  }
+
   public setLoadedInstrument(loaded: LoadedInstrument | null): void {
-    this.panic();
+    if (this.lowerLocked) {
+      this.panicUpperOnly();
+    } else {
+      this.panic();
+    }
     this.loaded = loaded;
     if (loaded) {
+      const prevSplitEnabled = this.settings.splitEnabled;
+      const prevSplitPoint = this.settings.splitPoint;
+      const prevLowerId = this.settings.lowerInstrumentId;
+      const prevLowerVol = this.settings.lowerVolume;
+      const prevLowerOct = this.settings.lowerOctave;
+      const prevLowerHold = this.settings.lowerHold;
+
       this.settings = {
         attackMs: loaded.instrument.settings.attackMs ?? 10,
         releaseMs: loaded.instrument.settings.releaseMs ?? 280,
@@ -363,15 +444,33 @@ export class JuzisoundAudioEngine {
         warmEqEnabled: loaded.instrument.settings.warmEqEnabled ?? true,
         glideMs: loaded.instrument.settings.glideMs ?? 45,
         playMode: loaded.instrument.settings.playMode ?? 'mono',
-        octaveShift: loaded.instrument.settings.octaveShift ?? 0,
+        transpose: loaded.instrument.settings.transpose ?? 0,
+        octaveShift: (Math.max(-2, Math.min(2, loaded.instrument.settings.octaveShift ?? 0)) as -2 | -1 | 0 | 1 | 2),
         pitchBendRange: loaded.instrument.settings.pitchBendRange ?? 2,
         layerInstrumentId: loaded.instrument.settings.layerInstrumentId ?? null,
         layerVolume: loaded.instrument.settings.layerVolume ?? 0.65,
+        splitEnabled: this.lowerLocked ? prevSplitEnabled : (loaded.instrument.settings.splitEnabled ?? false),
+        splitPoint: this.lowerLocked ? prevSplitPoint : (loaded.instrument.settings.splitPoint ?? 60),
+        lowerInstrumentId: this.lowerLocked ? prevLowerId : (loaded.instrument.settings.lowerInstrumentId ?? null),
+        lowerVolume: this.lowerLocked ? prevLowerVol : (loaded.instrument.settings.lowerVolume ?? 0.78),
+        lowerOctave: this.lowerLocked
+          ? prevLowerOct
+          : (Math.max(-2, Math.min(2, loaded.instrument.settings.lowerOctave ?? 0)) as -2 | -1 | 0 | 1 | 2),
+        lowerHold: this.lowerLocked ? prevLowerHold : (loaded.instrument.settings.lowerHold ?? false),
       };
       this.layerVolume = this.settings.layerVolume ?? 0.65;
+      if (!this.lowerLocked) {
+        this.lowerVolume = this.settings.lowerVolume ?? 0.78;
+      }
       this.applyMasterTone();
     }
     this.emitTelemetry();
+  }
+
+  public updateLoadedInstrumentMeta(instrument: LoadedInstrument['instrument']): void {
+    if (this.loaded && this.loaded.instrument.id === instrument.id) {
+      this.loaded = { ...this.loaded, instrument };
+    }
   }
 
   public updateSettings(partial: Partial<InstrumentSettings>): void {
@@ -385,20 +484,58 @@ export class JuzisoundAudioEngine {
       this.applyMasterTone();
     }
     if (partial.playMode !== undefined) {
-      this.panic();
+      if (this.lowerLocked) this.panicUpperOnly();
+      else this.panic();
+    }
+    if (partial.lowerHold === true) {
+      this.enableEndlessLoopOnActiveLowerVoices();
+    }
+    if (partial.lowerHold === false && !this.lowerLocked) {
+      this.releaseUnheldLowerVoices(0.03);
+    }
+    if (partial.splitEnabled === false && !this.lowerLocked) {
+      this.stopLower();
     }
     this.emitTelemetry();
+  }
+
+  private enableEndlessLoopOnActiveLowerVoices(): void {
+    for (const v of this.lowerVoices.values()) {
+      if (v.isReleasing || v.isDisconnected) continue;
+      v.isLowerHold = true;
+      const buf = v.source.buffer;
+      if (!buf || v.source.loop) continue;
+      const bufDur = buf.duration;
+      if (bufDur > 0.006) {
+        const startSec = bufDur > 0.4 ? Math.min(bufDur * 0.1, 0.08) : 0;
+        const endSec = bufDur > 0.4 ? Math.max(startSec + 0.05, bufDur - 0.008) : bufDur;
+        v.source.loopStart = startSec;
+        v.source.loopEnd = endSec;
+        v.source.loop = true;
+      }
+    }
   }
 
   public getSettings(): InstrumentSettings {
     return { ...this.settings };
   }
 
+  /** Independent Upper (Solo) volume — never affects the Lower (left hand) channel! */
   public setMasterVolume(vol: number): void {
-    this.masterVolume = Math.max(0, Math.min(1.25, vol));
-    if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(this.masterVolume, this.ctx.currentTime, 0.015);
-    }
+    this.upperVolume = Math.max(0, Math.min(1.25, vol));
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const updateUpperGain = (v: ActiveVoice, scaleFactor: number) => {
+      if (v.isReleasing) return;
+      const velScale = Math.pow(Math.max(0.08, v.velocity / 127), 1.35);
+      const zoneGain = Math.pow(10, (v.zone.gainDb || 0) / 20);
+      v.gainScale = scaleFactor;
+      v.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * scaleFactor), now, 0.015);
+    };
+    if (this.monoVoice) updateUpperGain(this.monoVoice, this.upperVolume);
+    for (const v of this.polyVoices.values()) updateUpperGain(v, this.upperVolume);
+    if (this.layerMonoVoice) updateUpperGain(this.layerMonoVoice, this.layerVolume * this.upperVolume);
+    for (const v of this.layerPolyVoices.values()) updateUpperGain(v, this.layerVolume * this.upperVolume);
   }
 
   private applyMasterTone(): void {
@@ -439,6 +576,11 @@ export class JuzisoundAudioEngine {
       }
     }
     for (const v of this.layerPolyVoices.values()) {
+      if (!v.isReleasing) {
+        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
+      }
+    }
+    for (const v of this.lowerVoices.values()) {
       if (!v.isReleasing) {
         v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
       }
@@ -519,8 +661,8 @@ export class JuzisoundAudioEngine {
       const toRelease = Array.from(this.sustainedNotes);
       this.sustainedNotes.clear();
       for (const note of toRelease) {
-        if (this.settings.playMode === 'mono') this.noteOffMono(note);
-        else this.noteOffPoly(note);
+        if (this.settings.lowerHold && this.lowerVoices.has(note)) continue;
+        this.releaseNoteNow(note);
       }
     }
   }
@@ -606,6 +748,12 @@ export class JuzisoundAudioEngine {
         v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
       }
     }
+    for (const v of this.lowerVoices.values()) {
+      if (!v.isReleasing) {
+        const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
+        v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
+      }
+    }
   }
 
   private createVoice(
@@ -614,17 +762,24 @@ export class JuzisoundAudioEngine {
     velocity: number,
     zone: ZoneMetadata,
     instrumentOverride?: LoadedInstrument,
-    options?: { skipAttackMs?: number; gainScale?: number; isLayer?: boolean }
+    options?: { skipAttackMs?: number; gainScale?: number; isLayer?: boolean; isLowerHold?: boolean }
   ): ActiveVoice | null {
     const ctx = this.ensureContext();
     const target = instrumentOverride || this.loaded;
     const sample = target?.samples.get(zone.sampleId);
     if (!sample || !this.voiceBus || !this.lfoDepthGain || !this.lfoSource) return null;
 
-    // Enforce strict Max Polyphony = 4 to prevent crackling on weak Android CPUs
+    // Enforce strict Max Polyphony = 4 to prevent crackling on weak Android CPUs.
+    // Protect active Lower Hold voices from being stolen by Upper solo notes whenever possible!
     while (this.activeVoicesList.length >= MAX_POLYPHONY) {
       const releasingIdx = this.activeVoicesList.findIndex((v) => v.isReleasing);
-      const victim = releasingIdx >= 0 ? this.activeVoicesList[releasingIdx] : this.activeVoicesList[0];
+      const nonHoldIdx = this.activeVoicesList.findIndex((v) => !v.isLowerHold);
+      const victim =
+        releasingIdx >= 0
+          ? this.activeVoicesList[releasingIdx]
+          : nonHoldIdx >= 0
+            ? this.activeVoicesList[nonHoldIdx]
+            : this.activeVoicesList[0];
       this.forceStopVoice(victim);
     }
 
@@ -660,15 +815,36 @@ export class JuzisoundAudioEngine {
     this.lfoSource.connect(delayedVibratoGain);
     delayedVibratoGain.connect(source.detune);
 
-    if (zone.loopEnabled && zone.loopEnd > zone.loopStart + 2 && zone.sampleRate > 0) {
-      const bufDur = sample.buffer.duration;
-      const startSec = Math.max(0, Math.min(zone.loopStart / zone.sampleRate, bufDur - 0.002));
-      const endSec = Math.max(startSec + 0.001, Math.min(zone.loopEnd / zone.sampleRate, bufDur));
+    // Activate exact sample loop points whenever present so notes sustain cleanly until Note Off.
+    // When Lower Hold is active, ALWAYS force endless looping (source.loop = true) even if the
+    // sample has no preset loopStart/loopEnd so the left-hand drone/chord NEVER stops on its own.
+    const effectiveSampleRate =
+      sample.buffer.sampleRate > 0
+        ? sample.buffer.sampleRate
+        : zone.sampleRate > 0
+          ? zone.sampleRate
+          : sample.sampleRate;
+    const bufDur = sample.buffer.duration;
+    const rawLoopStart = Number.isFinite(zone.loopStart) ? zone.loopStart : 0;
+    const rawLoopEnd = Number.isFinite(zone.loopEnd) ? zone.loopEnd : 0;
+    const hasValidZoneLoop =
+      zone.loopEnabled && rawLoopEnd > rawLoopStart + 2 && effectiveSampleRate > 0 && bufDur > 0.006;
+
+    if (hasValidZoneLoop) {
+      const startSec = Math.max(0, Math.min(rawLoopStart / effectiveSampleRate, bufDur - 0.004));
+      const endSec = Math.max(startSec + 0.002, Math.min(rawLoopEnd / effectiveSampleRate, bufDur));
       if (endSec > startSec + 0.001) {
         source.loop = true;
         source.loopStart = startSec;
         source.loopEnd = endSec;
       }
+    } else if (options?.isLowerHold && bufDur > 0.006) {
+      // Fallback endless loop across the sustained body (or full buffer for short samples)
+      const fallbackStartSec = bufDur > 0.4 ? Math.min(bufDur * 0.1, 0.08) : 0;
+      const fallbackEndSec = bufDur > 0.4 ? Math.max(fallbackStartSec + 0.05, bufDur - 0.008) : bufDur;
+      source.loop = true;
+      source.loopStart = fallbackStartSec;
+      source.loopEnd = fallbackEndSec;
     }
 
     // Dynamic Velocity-Sensitive Lowpass Filter (warm on soft hits, bright and open on strong hits)
@@ -721,6 +897,7 @@ export class JuzisoundAudioEngine {
       rawNote,
       velocity,
       gainScale,
+      isLowerHold: Boolean(options?.isLowerHold),
       isReleasing: false,
       isDisconnected: false,
       cleanupTimerId: null,
@@ -767,6 +944,7 @@ export class JuzisoundAudioEngine {
     if (this.layerMonoVoice === voice) this.layerMonoVoice = null;
     if (this.polyVoices.get(voice.rawNote) === voice) this.polyVoices.delete(voice.rawNote);
     if (this.layerPolyVoices.get(voice.rawNote) === voice) this.layerPolyVoices.delete(voice.rawNote);
+    if (this.lowerVoices.get(voice.rawNote) === voice) this.lowerVoices.delete(voice.rawNote);
     this.auditionVoices = this.auditionVoices.filter((v) => v !== voice);
   }
 
@@ -786,11 +964,16 @@ export class JuzisoundAudioEngine {
     this.disconnectVoice(voice);
   }
 
-  private releaseVoice(voice: ActiveVoice, fast = false): void {
+  private releaseVoice(voice: ActiveVoice, fast = false, customRelSec?: number): void {
     if (!this.ctx || voice.isReleasing || voice.isDisconnected) return;
     voice.isReleasing = true;
     const now = this.ctx.currentTime;
-    const relSec = fast ? 0.025 : Math.max(0.015, this.settings.releaseMs / 1000);
+    const relSec =
+      customRelSec !== undefined
+        ? Math.max(0.008, customRelSec)
+        : fast
+          ? 0.025
+          : Math.max(0.015, this.settings.releaseMs / 1000);
 
     try {
       voice.gain.gain.cancelScheduledValues(now);
@@ -855,7 +1038,7 @@ export class JuzisoundAudioEngine {
           this.releaseVoice(this.layerMonoVoice, true);
           const v = this.createVoice(rawNote, midiNote, velocity, nextZone, this.layerLoaded, {
             skipAttackMs: 35,
-            gainScale: this.layerVolume,
+            gainScale: this.layerVolume * this.upperVolume,
             isLayer: true,
           });
           if (v) this.layerMonoVoice = v;
@@ -868,7 +1051,7 @@ export class JuzisoundAudioEngine {
       if (!zone) return;
       const v = this.createVoice(rawNote, midiNote, velocity, zone, this.layerLoaded, {
         skipAttackMs: isLegato ? 35 : 0,
-        gainScale: this.layerVolume,
+        gainScale: this.layerVolume * this.upperVolume,
         isLayer: true,
       });
       if (v) this.layerMonoVoice = v;
@@ -878,7 +1061,7 @@ export class JuzisoundAudioEngine {
       const zone = this.selectZone(midiNote, velocity, this.layerLoaded);
       if (!zone) return;
       const v = this.createVoice(rawNote, midiNote, velocity, zone, this.layerLoaded, {
-        gainScale: this.layerVolume,
+        gainScale: this.layerVolume * this.upperVolume,
         isLayer: true,
       });
       if (v) this.layerPolyVoices.set(rawNote, v);
@@ -886,11 +1069,45 @@ export class JuzisoundAudioEngine {
   }
 
   public noteOn(rawNote: number, velocity = 100): void {
-    if (!this.loaded || velocity <= 0) return;
+    if (velocity <= 0) return;
     this.ensureContext();
-
     this.sustainedNotes.delete(rawNote);
-    const midiNote = Math.max(0, Math.min(127, rawNote + this.settings.octaveShift * 12));
+
+    const transpose = this.settings.transpose ?? 0;
+    const splitEnabled = Boolean(this.settings.splitEnabled);
+    const splitPoint = this.settings.splitPoint ?? 60;
+
+    // Keyboard Split: Left Hand (Lower) with Korg-style Memory / Hold
+    if (splitEnabled && rawNote < splitPoint) {
+      if (!this.lowerLoaded || this.lowerVolume <= 0.001) return;
+      if (this.settings.lowerHold && this.heldLowerNotes.size === 0 && this.lowerVoices.size > 0) {
+        // Starting a new left-hand note/chord: smoothly stop the previous latched Lower chord
+        for (const [prevNote, prevVoice] of this.lowerVoices.entries()) {
+          this.sustainedNotes.delete(prevNote);
+          this.releaseVoice(prevVoice, true, 0.02);
+        }
+        this.lowerVoices.clear();
+      }
+      this.heldLowerNotes.add(rawNote);
+      const lowerOct = this.settings.lowerOctave ?? 0;
+      const lowerMidi = Math.max(0, Math.min(127, rawNote + lowerOct * 12 + transpose));
+      const existing = this.lowerVoices.get(rawNote);
+      if (existing) this.releaseVoice(existing, true, 0.02);
+      const zone = this.selectZone(lowerMidi, velocity, this.lowerLoaded);
+      const isHold = Boolean(this.settings.lowerHold);
+      if (zone) {
+        const v = this.createVoice(rawNote, lowerMidi, velocity, zone, this.lowerLoaded, {
+          gainScale: this.lowerVolume,
+          isLowerHold: isHold,
+        });
+        if (v) this.lowerVoices.set(rawNote, v);
+      }
+      this.emitTelemetry();
+      return;
+    }
+
+    if (!this.loaded) return;
+    const midiNote = Math.max(0, Math.min(127, rawNote + this.settings.octaveShift * 12 + transpose));
 
     if (this.settings.playMode === 'mono') {
       const hadActiveLegatoNote = this.monoNoteStack.length > 0;
@@ -908,6 +1125,7 @@ export class JuzisoundAudioEngine {
           this.releaseVoice(this.monoVoice, true);
           const legatoVoice = this.createVoice(rawNote, midiNote, velocity, nextZone, undefined, {
             skipAttackMs: 35,
+            gainScale: this.upperVolume,
           });
           if (legatoVoice) this.monoVoice = legatoVoice;
         } else {
@@ -922,6 +1140,7 @@ export class JuzisoundAudioEngine {
       if (zone) {
         const voice = this.createVoice(rawNote, midiNote, velocity, zone, undefined, {
           skipAttackMs: hadActiveLegatoNote ? 35 : 0,
+          gainScale: this.upperVolume,
         });
         if (voice) this.monoVoice = voice;
       }
@@ -933,7 +1152,9 @@ export class JuzisoundAudioEngine {
 
       const zone = this.selectZone(midiNote, velocity);
       if (zone) {
-        const voice = this.createVoice(rawNote, midiNote, velocity, zone);
+        const voice = this.createVoice(rawNote, midiNote, velocity, zone, undefined, {
+          gainScale: this.upperVolume,
+        });
         if (voice) this.polyVoices.set(rawNote, voice);
       }
       this.triggerLayerNoteOn(rawNote, midiNote, velocity, false);
@@ -941,20 +1162,47 @@ export class JuzisoundAudioEngine {
     }
   }
 
+  private releaseNoteNow(rawNote: number): void {
+    const lowerVoice = this.lowerVoices.get(rawNote);
+    if (lowerVoice) {
+      this.heldLowerNotes.delete(rawNote);
+      if (this.settings.lowerHold) {
+        this.emitTelemetry();
+        return;
+      }
+      this.releaseVoice(lowerVoice);
+      this.lowerVoices.delete(rawNote);
+      this.emitTelemetry();
+      return;
+    }
+    this.heldLowerNotes.delete(rawNote);
+    if (this.settings.playMode === 'mono') this.noteOffMono(rawNote);
+    else this.noteOffPoly(rawNote);
+  }
+
   public noteOff(rawNote: number): void {
+    if (this.heldLowerNotes.has(rawNote)) {
+      this.heldLowerNotes.delete(rawNote);
+      if (this.settings.lowerHold) {
+        this.emitTelemetry();
+        return;
+      }
+    } else if (this.settings.lowerHold && this.lowerVoices.has(rawNote)) {
+      return;
+    }
     if (this.sustainPedal) {
       this.sustainedNotes.add(rawNote);
       return;
     }
-    if (this.settings.playMode === 'mono') this.noteOffMono(rawNote);
-    else this.noteOffPoly(rawNote);
+    this.releaseNoteNow(rawNote);
   }
 
   private noteOffMono(rawNote: number): void {
     this.monoNoteStack = this.monoNoteStack.filter((item) => item.rawNote !== rawNote);
     if (this.monoNoteStack.length > 0 && this.ctx) {
       const prev = this.monoNoteStack[this.monoNoteStack.length - 1];
-      const prevMidi = Math.max(0, Math.min(127, prev.rawNote + this.settings.octaveShift * 12));
+      const transpose = this.settings.transpose ?? 0;
+      const prevMidi = Math.max(0, Math.min(127, prev.rawNote + this.settings.octaveShift * 12 + transpose));
       const now = this.ctx.currentTime;
       const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
       const slideBack = (v: ActiveVoice) => {
@@ -1061,10 +1309,15 @@ export class JuzisoundAudioEngine {
     });
   }
 
-  public panic(): void {
+  /** Stops ONLY Upper (right hand) voices — keeps Lower playing untouched when Lower Lock is ON. */
+  public panicUpperOnly(): void {
     this.stopAudition();
     this.monoNoteStack = [];
-    this.sustainedNotes.clear();
+    for (const note of Array.from(this.sustainedNotes)) {
+      if (!this.lowerVoices.has(note)) {
+        this.sustainedNotes.delete(note);
+      }
+    }
     if (this.monoVoice) {
       this.releaseVoice(this.monoVoice, true);
       this.monoVoice = null;
@@ -1081,6 +1334,17 @@ export class JuzisoundAudioEngine {
       this.releaseVoice(v, true);
     }
     this.layerPolyVoices.clear();
+    this.emitTelemetry();
+  }
+
+  public panic(): void {
+    this.panicUpperOnly();
+    this.sustainedNotes.clear();
+    for (const v of this.lowerVoices.values()) {
+      this.releaseVoice(v, true, 0.02);
+    }
+    this.lowerVoices.clear();
+    this.heldLowerNotes.clear();
     this.emitTelemetry();
   }
 
@@ -1119,7 +1383,10 @@ export class JuzisoundAudioEngine {
       (this.monoVoice && !this.monoVoice.isReleasing ? 1 : 0) +
       (this.layerMonoVoice && !this.layerMonoVoice.isReleasing ? 1 : 0) +
       this.polyVoices.size +
-      this.layerPolyVoices.size;
+      this.layerPolyVoices.size +
+      this.lowerVoices.size;
+
+    const lowerPlayingCount = this.lowerVoices.size;
 
     if (!active) {
       return {
@@ -1132,7 +1399,8 @@ export class JuzisoundAudioEngine {
         activeZoneLoop: false,
         activeZoneRate: null,
         velocity: 0,
-        playingCount: 0,
+        playingCount: lowerPlayingCount,
+        lowerPlayingCount,
       };
     }
 
@@ -1152,6 +1420,7 @@ export class JuzisoundAudioEngine {
       activeZoneRate: active.zone.sampleRate,
       velocity: active.velocity,
       playingCount,
+      lowerPlayingCount,
     };
   }
 

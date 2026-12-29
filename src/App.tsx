@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Columns2,
+  Crosshair,
   Download,
   FolderOpen,
   Globe,
@@ -9,6 +11,7 @@ import {
   Keyboard,
   Layers,
   Library,
+  Lock,
   Maximize2,
   Minimize2,
   Minus,
@@ -19,9 +22,12 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Unlock,
   Usb,
   X,
 } from 'lucide-react';
@@ -35,6 +41,7 @@ import {
   extractSf2Instrument,
 } from './engine/importer';
 import { MidiManager } from './engine/midiManager';
+import { midiToNoteName } from './engine/maqamat';
 import {
   deleteInstrument,
   exportSoundPackBlob,
@@ -49,6 +56,14 @@ import {
   updateInstrumentMetadata,
 } from './engine/sampleDB';
 import type { Sf2LazyIndex } from './engine/sf2Parser';
+import {
+  compareSemver,
+  fetchRemoteVersionInfo,
+  getEffectiveAppVersion,
+  performLiveOtaSync,
+  type OtaSyncProgress,
+  type RemoteVersionInfo,
+} from './engine/liveOta';
 import type {
   InstrumentSettings,
   KorgKmpMultisample,
@@ -70,38 +85,17 @@ import { LiveKeyboard } from './components/LiveKeyboard';
 import { OfflineBadge, PWAInstallButton } from './components/PWAInstallButton';
 import { formatKronosBankSlot, QuickKeypad } from './components/QuickKeypad';
 import { SetBrowserPanel } from './components/SetBrowserPanel';
+import { VolumeHudOverlay, type VolumeHudChannel } from './components/VolumeHudOverlay';
 import { VUMeterCanvas } from './components/VUMeterCanvas';
 import { useI18n } from './i18n/translations';
 
 type WorkspaceView = 'live' | 'fx' | 'browser' | 'library';
 
-const APP_VERSION = '1.0.0';
-const UPDATE_VERSION_URL =
-  'https://raw.githubusercontent.com/mestrchetoui-boop/1.-Juzisound-TSS2./main/public/version.json';
+const APP_VERSION = '1.0.1';
 
 const PREF_SHOW_SCALE_KEY = 'juzisound_show_scale';
 const PREF_SHOW_KEYS_KEY = 'juzisound_show_keys';
 const PREF_APP_ICON_KEY = 'juzisound_app_icon';
-
-interface RemoteVersionInfo {
-  version: string;
-  notes?: string;
-  notesEn?: string;
-  downloadUrl: string;
-}
-
-function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const da = pa[i] || 0;
-    const db = pb[i] || 0;
-    if (da > db) return 1;
-    if (da < db) return -1;
-  }
-  return 0;
-}
 
 function readBoolPref(key: string, fallback: boolean): boolean {
   try {
@@ -153,6 +147,11 @@ export default function App() {
   const [packBusy, setPackBusy] = useState(false);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateModal, setUpdateModal] = useState<RemoteVersionInfo | null>(null);
+  const [otaSyncing, setOtaSyncing] = useState(false);
+  const [otaProgress, setOtaProgress] = useState<OtaSyncProgress | null>(null);
+  const [otaError, setOtaError] = useState<string | null>(null);
+  const [otaDone, setOtaDone] = useState(false);
+  const effectiveVersion = getEffectiveAppVersion(APP_VERSION);
   const [renameTarget, setRenameTarget] = useState<SavedInstrument | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
@@ -184,6 +183,23 @@ export default function App() {
   });
   const [customAppIconFull, setCustomAppIconFull] = useState<string | null>(null);
   const appIconInputRef = useRef<HTMLInputElement | null>(null);
+  const [pickingSplitPoint, setPickingSplitPoint] = useState<boolean>(false);
+  const [showSplitSettings, setShowSplitSettings] = useState<boolean>(false);
+  const [lowerLocked, setLowerLocked] = useState<boolean>(false);
+  const lowerLockedRef = useRef<boolean>(false);
+  useEffect(() => {
+    lowerLockedRef.current = lowerLocked;
+  }, [lowerLocked]);
+  const [volumeHudChannel, setVolumeHudChannel] = useState<VolumeHudChannel | null>(null);
+  const [volumeHudTick, setVolumeHudTick] = useState<number>(0);
+  const openVolumeHud = useCallback((ch: VolumeHudChannel) => {
+    setVolumeHudChannel(ch);
+    setVolumeHudTick((n) => n + 1);
+  }, []);
+  const pickingSplitPointRef = useRef<boolean>(false);
+  useEffect(() => {
+    pickingSplitPointRef.current = pickingSplitPoint;
+  }, [pickingSplitPoint]);
 
   const enterImmersiveFullscreen = useCallback(async () => {
     try {
@@ -284,6 +300,65 @@ export default function App() {
     instrumentsRef.current = instruments;
   }, [instruments]);
 
+  const loadedInstrumentRef = useRef<LoadedInstrument | null>(null);
+  useEffect(() => {
+    loadedInstrumentRef.current = loadedInstrument;
+  }, [loadedInstrument]);
+
+  const masterVolumeRef = useRef<number>(masterVolume);
+  useEffect(() => {
+    masterVolumeRef.current = masterVolume;
+  }, [masterVolume]);
+
+  const settingsRef = useRef<InstrumentSettings>(settings);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const isPreviewModeRef = useRef<boolean>(isPreviewMode);
+  useEffect(() => {
+    isPreviewModeRef.current = isPreviewMode;
+  }, [isPreviewMode]);
+
+  const instrumentCacheRef = useRef<Map<string, LoadedInstrument>>(new Map());
+  const switchSeqRef = useRef<number>(0);
+
+  const cacheInstrument = useCallback((loaded: LoadedInstrument) => {
+    const cache = instrumentCacheRef.current;
+    cache.delete(loaded.instrument.id);
+    cache.set(loaded.instrument.id, loaded);
+    // Keep last 8 decoded instruments in RAM for instant 0ms pad switching on stage
+    while (cache.size > 8) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey) cache.delete(oldestKey);
+      else break;
+    }
+  }, []);
+
+  const normalizeSettingsFromInst = useCallback((instSettings?: Partial<InstrumentSettings>): InstrumentSettings => {
+    const restoredVol = instSettings?.volume ?? 0.85;
+    const restoredOct = Math.max(-2, Math.min(2, instSettings?.octaveShift ?? 0)) as -2 | -1 | 0 | 1 | 2;
+    const restoredLowerOct = Math.max(-2, Math.min(2, instSettings?.lowerOctave ?? 0)) as -2 | -1 | 0 | 1 | 2;
+    return {
+      ...DEFAULT_INSTRUMENT_SETTINGS,
+      ...instSettings,
+      volume: restoredVol,
+      transpose: instSettings?.transpose ?? 0,
+      octaveShift: restoredOct,
+      chorusMix: instSettings?.chorusMix ?? DEFAULT_INSTRUMENT_SETTINGS.chorusMix,
+      filterBrightness: instSettings?.filterBrightness ?? DEFAULT_INSTRUMENT_SETTINGS.filterBrightness,
+      warmEqEnabled: instSettings?.warmEqEnabled ?? DEFAULT_INSTRUMENT_SETTINGS.warmEqEnabled,
+      layerInstrumentId: instSettings?.layerInstrumentId ?? null,
+      layerVolume: instSettings?.layerVolume ?? 0.65,
+      splitEnabled: instSettings?.splitEnabled ?? false,
+      splitPoint: instSettings?.splitPoint ?? 60,
+      lowerInstrumentId: instSettings?.lowerInstrumentId ?? null,
+      lowerVolume: instSettings?.lowerVolume ?? 0.78,
+      lowerOctave: restoredLowerOct,
+      lowerHold: Boolean(instSettings?.lowerHold),
+    };
+  }, []);
+
   const showToast = useCallback((text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ type, text });
     window.setTimeout(() => {
@@ -301,51 +376,172 @@ export default function App() {
 
   const selectSavedInstrument = useCallback(
     async (id: string, switchToLive = false) => {
+      const seq = ++switchSeqRef.current;
+
+      // 1. SYNCHRONOUS INSTANT SWITCH in React memory (0ms UI latency, never blocks touch!)
+      setActiveInstrumentId(id);
+      setIsPreviewMode(false);
+      setPickingSplitPoint(false);
+      setShowSplitSettings(false);
+      if (switchToLive) setView('live');
+
+      const metaInst = instrumentsRef.current.find((i) => i.id === id);
+      const cached = instrumentCacheRef.current.get(id);
+      const rawInstant = normalizeSettingsFromInst(
+        (metaInst || cached?.instrument)?.settings
+      );
+      const prevLowerState = settingsRef.current;
+      const keepLower = lowerLockedRef.current;
+      const instantSettings: InstrumentSettings = keepLower
+        ? {
+            ...rawInstant,
+            splitEnabled: prevLowerState.splitEnabled,
+            splitPoint: prevLowerState.splitPoint,
+            lowerInstrumentId: prevLowerState.lowerInstrumentId,
+            lowerVolume: prevLowerState.lowerVolume,
+            lowerOctave: prevLowerState.lowerOctave,
+            lowerHold: prevLowerState.lowerHold,
+          }
+        : rawInstant;
+      const instantVol = instantSettings.volume ?? 0.85;
+      setMasterVolume(instantVol);
+      engine.setMasterVolume(instantVol);
+      setSettings(instantSettings);
+      engine.updateSettings(instantSettings);
+
+      if (cached) {
+        const syncedLoaded: LoadedInstrument = metaInst
+          ? { ...cached, instrument: metaInst }
+          : cached;
+        engine.setLoadedInstrument(syncedLoaded);
+        setLoadedInstrument(syncedLoaded);
+        loadedInstrumentRef.current = syncedLoaded;
+      }
+
+      // 2. Load PCM audio from IndexedDB in background ONLY if not already cached
       try {
         const ctx = engine.getAudioContext();
-        const loaded = await loadInstrumentForPlayback(id, ctx);
-        engine.setLoadedInstrument(loaded);
-        setLoadedInstrument(loaded);
-        setActiveInstrumentId(id);
-        setIsPreviewMode(false);
-        const restoredVol = loaded.instrument.settings?.volume ?? 0.85;
-        setMasterVolume(restoredVol);
-        engine.setMasterVolume(restoredVol);
-        const restoredLayerId = loaded.instrument.settings?.layerInstrumentId ?? null;
-        const restoredLayerVol = loaded.instrument.settings?.layerVolume ?? 0.65;
-        setSettings({
-          ...DEFAULT_INSTRUMENT_SETTINGS,
-          ...loaded.instrument.settings,
-          volume: restoredVol,
-          chorusMix: loaded.instrument.settings?.chorusMix ?? DEFAULT_INSTRUMENT_SETTINGS.chorusMix,
-          filterBrightness:
-            loaded.instrument.settings?.filterBrightness ?? DEFAULT_INSTRUMENT_SETTINGS.filterBrightness,
-          warmEqEnabled:
-            loaded.instrument.settings?.warmEqEnabled ?? DEFAULT_INSTRUMENT_SETTINGS.warmEqEnabled,
-          layerInstrumentId: restoredLayerId,
-          layerVolume: restoredLayerVol,
-        });
+        let activeLoaded = cached
+          ? metaInst
+            ? { ...cached, instrument: metaInst }
+            : cached
+          : null;
+
+        if (!activeLoaded) {
+          const fresh = await loadInstrumentForPlayback(id, ctx);
+          if (switchSeqRef.current !== seq) return; // superseded by newer pad tap
+          cacheInstrument(fresh);
+          activeLoaded = fresh;
+          engine.setLoadedInstrument(fresh);
+          setLoadedInstrument(fresh);
+          loadedInstrumentRef.current = fresh;
+          const rawFresh = normalizeSettingsFromInst(fresh.instrument.settings);
+          const mergedFresh: InstrumentSettings = lowerLockedRef.current
+            ? {
+                ...rawFresh,
+                splitEnabled: settingsRef.current.splitEnabled,
+                splitPoint: settingsRef.current.splitPoint,
+                lowerInstrumentId: settingsRef.current.lowerInstrumentId,
+                lowerVolume: settingsRef.current.lowerVolume,
+                lowerOctave: settingsRef.current.lowerOctave,
+                lowerHold: settingsRef.current.lowerHold,
+              }
+            : rawFresh;
+          setMasterVolume(mergedFresh.volume ?? 0.85);
+          engine.setMasterVolume(mergedFresh.volume ?? 0.85);
+          setSettings(mergedFresh);
+        }
+
+        // 3. Load secondary Dual Layer & Split Lower instruments in background (never blocks pad tap!)
+        const targetSettings = normalizeSettingsFromInst(activeLoaded.instrument.settings);
+        const restoredLayerId = targetSettings.layerInstrumentId ?? null;
+        const restoredLayerVol = targetSettings.layerVolume ?? 0.65;
+        const restoredLowerId = targetSettings.lowerInstrumentId ?? null;
+        const restoredLowerVol = targetSettings.lowerVolume ?? 0.78;
+
         if (restoredLayerId && restoredLayerId !== id) {
-          try {
-            const layerLoaded = await loadInstrumentForPlayback(restoredLayerId, ctx);
-            engine.setLayerInstrument(layerLoaded);
+          const cachedLayer = instrumentCacheRef.current.get(restoredLayerId);
+          if (cachedLayer) {
+            engine.setLayerInstrument(cachedLayer);
             engine.setLayerVolume(restoredLayerVol);
-          } catch {
-            engine.setLayerInstrument(null);
+          } else {
+            void loadInstrumentForPlayback(restoredLayerId, ctx)
+              .then((layerLoaded) => {
+                cacheInstrument(layerLoaded);
+                if (switchSeqRef.current !== seq) return;
+                engine.setLayerInstrument(layerLoaded);
+                engine.setLayerVolume(restoredLayerVol);
+              })
+              .catch(() => {
+                if (switchSeqRef.current === seq) engine.setLayerInstrument(null);
+              });
           }
         } else {
           engine.setLayerInstrument(null);
         }
-        if (switchToLive) setView('live');
+
+        // When Lower Lock is active, NEVER interrupt or swap the left-hand Lower instrument!
+        if (!lowerLockedRef.current) {
+          if (restoredLowerId && restoredLowerId !== id) {
+            const cachedLower = instrumentCacheRef.current.get(restoredLowerId);
+            if (cachedLower) {
+              engine.setLowerInstrument(cachedLower);
+              engine.setLowerVolume(restoredLowerVol);
+            } else {
+              void loadInstrumentForPlayback(restoredLowerId, ctx)
+                .then((lowerLoaded) => {
+                  cacheInstrument(lowerLoaded);
+                  if (switchSeqRef.current !== seq || lowerLockedRef.current) return;
+                  engine.setLowerInstrument(lowerLoaded);
+                  engine.setLowerVolume(restoredLowerVol);
+                })
+                .catch(() => {
+                  if (switchSeqRef.current === seq && !lowerLockedRef.current) {
+                    engine.setLowerInstrument(null);
+                  }
+                });
+            }
+          } else {
+            engine.setLowerInstrument(null);
+          }
+        }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tRef.current.toastLoadFailed, 'err');
+        if (switchSeqRef.current === seq) {
+          showToast(err instanceof Error ? err.message : tRef.current.toastLoadFailed, 'err');
+        }
       }
     },
-    [engine, showToast]
+    [cacheInstrument, engine, normalizeSettingsFromInst, showToast]
   );
 
   const handleNoteOn = useCallback(
     (note: number, velocity = 108) => {
+      if (pickingSplitPointRef.current) {
+        const clamped = Math.max(24, Math.min(96, note));
+        setPickingSplitPoint(false);
+        pickingSplitPointRef.current = false;
+        setSettings((prev) => {
+          const next = { ...prev, splitEnabled: true, splitPoint: clamped };
+          engine.updateSettings({ splitEnabled: true, splitPoint: clamped });
+          const currentLoaded = loadedInstrumentRef.current;
+          if (currentLoaded && !isPreviewModeRef.current) {
+            const updated: SavedInstrument = {
+              ...currentLoaded.instrument,
+              settings: { ...next, volume: masterVolumeRef.current },
+            };
+            const nextLoaded: LoadedInstrument = { ...currentLoaded, instrument: updated };
+            loadedInstrumentRef.current = nextLoaded;
+            cacheInstrument(nextLoaded);
+            engine.updateLoadedInstrumentMeta(updated);
+            setLoadedInstrument(nextLoaded);
+            setInstruments((list) => list.map((i) => (i.id === updated.id ? updated : i)));
+            void updateInstrumentMetadata(updated);
+          }
+          return next;
+        });
+        showToast(tRef.current.toastSplitPointSet(midiToNoteName(clamped)));
+        return;
+      }
       engine.noteOn(note, velocity);
       setActiveNotes((prev) => {
         const next = new Set(prev);
@@ -353,7 +549,7 @@ export default function App() {
         return next;
       });
     },
-    [engine]
+    [cacheInstrument, engine, showToast]
   );
 
   const handleNoteOff = useCallback(
@@ -369,6 +565,21 @@ export default function App() {
     [engine]
   );
 
+  const handleNoteOnRef = useRef(handleNoteOn);
+  useEffect(() => {
+    handleNoteOnRef.current = handleNoteOn;
+  }, [handleNoteOn]);
+
+  const handleNoteOffRef = useRef(handleNoteOff);
+  useEffect(() => {
+    handleNoteOffRef.current = handleNoteOff;
+  }, [handleNoteOff]);
+
+  const selectSavedInstrumentRef = useRef(selectSavedInstrument);
+  useEffect(() => {
+    selectSavedInstrumentRef.current = selectSavedInstrument;
+  }, [selectSavedInstrument]);
+
   const handleToggleSuperArt = () => {
     setSuperArtEnabled((prev) => {
       const next = !prev;
@@ -377,41 +588,21 @@ export default function App() {
     });
   };
 
+  // Run library boot & MIDI connection EXACTLY ONCE on mount (never re-run on pad/volume changes!)
   useEffect(() => {
     engine.setTelemetryCallback(setTelemetry);
 
     void (async () => {
       await requestPersistentStorage();
       const list = await refreshLibrary();
-      if (list.length > 0) {
-        setActiveInstrumentId(list[0].id);
-        try {
-          const ctx = engine.getAudioContext();
-          const loaded = await loadInstrumentForPlayback(list[0].id, ctx);
-          engine.setLoadedInstrument(loaded);
-          setLoadedInstrument(loaded);
-          const restoredVol = loaded.instrument.settings?.volume ?? 0.85;
-          setMasterVolume(restoredVol);
-          engine.setMasterVolume(restoredVol);
-          setSettings({
-            ...DEFAULT_INSTRUMENT_SETTINGS,
-            ...loaded.instrument.settings,
-            volume: restoredVol,
-            chorusMix: loaded.instrument.settings?.chorusMix ?? DEFAULT_INSTRUMENT_SETTINGS.chorusMix,
-            filterBrightness:
-              loaded.instrument.settings?.filterBrightness ?? DEFAULT_INSTRUMENT_SETTINGS.filterBrightness,
-            warmEqEnabled:
-              loaded.instrument.settings?.warmEqEnabled ?? DEFAULT_INSTRUMENT_SETTINGS.warmEqEnabled,
-          });
-        } catch {
-          // resumed on user gesture
-        }
+      if (list.length > 0 && switchSeqRef.current === 0) {
+        await selectSavedInstrumentRef.current(list[0].id, false);
       }
     })();
 
     const midi = new MidiManager({
-      onNoteOn: (note, vel) => handleNoteOn(note, vel),
-      onNoteOff: (note) => handleNoteOff(note),
+      onNoteOn: (note, vel) => handleNoteOnRef.current(note, vel),
+      onNoteOff: (note) => handleNoteOffRef.current(note),
       onPitchBend: (norm) => engine.setPitchBend(norm),
       onModulation: (norm) => {
         engine.setModulation(norm);
@@ -424,7 +615,7 @@ export default function App() {
       onSustain: (down) => engine.setSustainPedal(down),
       onProgramChange: (progNum) => {
         const found = instrumentsRef.current.find((i) => i.programNumber === progNum);
-        if (found) void selectSavedInstrument(found.id);
+        if (found) void selectSavedInstrumentRef.current(found.id);
       },
       onAllNotesOff: () => {
         engine.panic();
@@ -438,7 +629,8 @@ export default function App() {
     return () => {
       midi.dispose();
     };
-  }, [engine, handleNoteOn, handleNoteOff, refreshLibrary, selectSavedInstrument]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const downSet = new Set<string>();
@@ -470,27 +662,32 @@ export default function App() {
 
   const schedulePersistSettings = useCallback(
     (nextSettings: InstrumentSettings) => {
-      if (!loadedInstrument || isPreviewMode) return;
-      const targetInst = loadedInstrument.instrument;
+      if (isPreviewModeRef.current) return;
+      const currentLoaded = loadedInstrumentRef.current;
+      if (!currentLoaded) return;
+      const targetId = currentLoaded.instrument.id;
+
+      // Update in-memory copy synchronously so rapid pad switching keeps the edited settings immediately!
+      const syncUpdated: SavedInstrument = {
+        ...currentLoaded.instrument,
+        zones: currentLoaded.instrument.zones, // preserve all loop & key zone metadata verbatim
+        settings: { ...nextSettings, volume: nextSettings.volume ?? masterVolumeRef.current },
+      };
+      const syncLoaded: LoadedInstrument = { ...currentLoaded, instrument: syncUpdated };
+      loadedInstrumentRef.current = syncLoaded;
+      cacheInstrument(syncLoaded);
+      engine.updateLoadedInstrumentMeta(syncUpdated);
+      setInstruments((prev) => prev.map((i) => (i.id === targetId ? syncUpdated : i)));
+
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
       }
       autoSaveTimerRef.current = window.setTimeout(() => {
-        const updated: SavedInstrument = {
-          ...targetInst,
-          settings: { ...nextSettings },
-        };
-        void updateInstrumentMetadata(updated).then(() => {
-          setInstruments((prev) =>
-            prev.map((i) => (i.id === updated.id ? updated : i))
-          );
-          setLoadedInstrument((cur) =>
-            cur && cur.instrument.id === updated.id ? { ...cur, instrument: updated } : cur
-          );
-        });
-      }, 300);
+        autoSaveTimerRef.current = null;
+        void updateInstrumentMetadata(syncUpdated);
+      }, 250);
     },
-    [loadedInstrument, isPreviewMode]
+    [cacheInstrument, engine]
   );
 
   const updateEngineSetting = <K extends keyof InstrumentSettings>(key: K, value: InstrumentSettings[K]) => {
@@ -540,6 +737,62 @@ export default function App() {
       showToast(t.toastLayerEnabled(loadedLayer.instrument.name));
     } catch (err) {
       showToast(err instanceof Error ? err.message : t.toastLayerFailed, 'err');
+    }
+  };
+
+  const handleToggleLowerLock = useCallback(() => {
+    setLowerLocked((prev) => {
+      const next = !prev;
+      engine.setLowerLocked(next);
+      return next;
+    });
+  }, [engine]);
+
+  const handleChangeUpperVolume = useCallback(
+    (vol: number) => {
+      const clamped = Math.max(0, Math.min(1.2, vol));
+      setMasterVolume(clamped);
+      engine.setMasterVolume(clamped);
+      setSettings((prev) => {
+        const next = { ...prev, volume: clamped };
+        schedulePersistSettings(next);
+        return next;
+      });
+    },
+    [engine, schedulePersistSettings]
+  );
+
+  const handleChangeLowerVolume = useCallback(
+    (vol: number) => {
+      const clamped = Math.max(0, Math.min(1.2, vol));
+      engine.setLowerVolume(clamped);
+      setSettings((prev) => {
+        const next = { ...prev, lowerVolume: clamped };
+        engine.updateSettings({ lowerVolume: clamped });
+        schedulePersistSettings(next);
+        return next;
+      });
+    },
+    [engine, schedulePersistSettings]
+  );
+
+  const handleSelectLowerInstrument = async (lowerId: string | null) => {
+    const cleanId = lowerId && lowerId !== activeInstrumentId ? lowerId : null;
+    if (!cleanId) {
+      engine.setLowerInstrument(null);
+      updateEngineSetting('lowerInstrumentId', null);
+      return;
+    }
+    try {
+      const ctx = engine.getAudioContext();
+      const loadedLower = await loadInstrumentForPlayback(cleanId, ctx);
+      engine.setLowerInstrument(loadedLower);
+      const vol = settings.lowerVolume ?? 0.78;
+      engine.setLowerVolume(vol);
+      updateEngineSetting('lowerInstrumentId', cleanId);
+      showToast(t.toastLowerEnabled(loadedLower.instrument.name));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t.toastLowerFailed, 'err');
     }
   };
 
@@ -641,40 +894,17 @@ export default function App() {
     }
     if (!silent) setUpdateBusy(true);
     try {
-      let data: RemoteVersionInfo | null = null;
-      // 1. Fetch real GitHub raw version.json manifest
-      try {
-        const res = await fetch(UPDATE_VERSION_URL, { cache: 'no-store' });
-        if (res.ok) {
-          data = (await res.json()) as RemoteVersionInfo;
-        }
-      } catch {
-        // Fallback handled only on manual check below
-      }
-      // 2. Fallback to same-origin ./version.json only when manually triggered
-      if (!data && !silent) {
-        try {
-          const localRes = await fetch('./version.json', { cache: 'no-store' });
-          if (localRes.ok) {
-            data = (await localRes.json()) as RemoteVersionInfo;
-          }
-        } catch {
-          // ignore
-        }
-      }
-
+      const data = await fetchRemoteVersionInfo(!silent);
       if (!data || !data.version) {
         if (!silent) showToast(t.updateCheckErr, 'err');
         return;
       }
 
-      if (compareSemver(data.version, APP_VERSION) > 0) {
-        setUpdateModal({
-          version: data.version,
-          notes: data.notes,
-          notesEn: data.notesEn,
-          downloadUrl: data.downloadUrl || 'https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest',
-        });
+      if (compareSemver(data.version, effectiveVersion) > 0) {
+        setOtaError(null);
+        setOtaProgress(null);
+        setOtaDone(false);
+        setUpdateModal(data);
       } else if (!silent) {
         showToast(t.updateLatestToast);
       }
@@ -685,7 +915,35 @@ export default function App() {
     } finally {
       if (!silent) setUpdateBusy(false);
     }
-  }, [showToast, t]);
+  }, [effectiveVersion, showToast, t]);
+
+  const handleStartInAppUpdate = useCallback(async () => {
+    if (!updateModal || otaSyncing) return;
+    setOtaError(null);
+    setOtaDone(false);
+    setOtaSyncing(true);
+    setOtaProgress({ percent: 0, completed: 0, total: 1, currentFile: 'ota-manifest.json' });
+    try {
+      await performLiveOtaSync(updateModal, (p) => {
+        setOtaProgress(p);
+      });
+      setOtaDone(true);
+      setOtaSyncing(false);
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 650);
+    } catch (err) {
+      setOtaSyncing(false);
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'OFFLINE') {
+        setOtaError(t.updateOfflineMsg);
+      } else if (code === 'CACHE_API_UNAVAILABLE') {
+        setOtaError(t.otaCacheUnavailable);
+      } else {
+        setOtaError(t.otaUpdateFailed);
+      }
+    }
+  }, [otaSyncing, t, updateModal]);
 
   // Automatic silent OTA check when the app opens with internet access
   useEffect(() => {
@@ -833,6 +1091,8 @@ export default function App() {
     const loaded = buildLoadedInstrumentInMemory(ctx, instrument, parsedSamples);
     engine.setLoadedInstrument(loaded);
     engine.setLayerInstrument(null);
+    engine.setLowerInstrument(null);
+    setPickingSplitPoint(false);
     setLoadedInstrument(loaded);
     setActiveInstrumentId(null);
     setIsPreviewMode(true);
@@ -956,10 +1216,15 @@ export default function App() {
     });
 
   const handleDeleteInstrument = async (id: string) => {
+    instrumentCacheRef.current.delete(id);
     await deleteInstrument(id);
     if (settings.layerInstrumentId === id) {
       engine.setLayerInstrument(null);
       updateEngineSetting('layerInstrumentId', null);
+    }
+    if (settings.lowerInstrumentId === id) {
+      engine.setLowerInstrument(null);
+      updateEngineSetting('lowerInstrumentId', null);
     }
     const list = await refreshLibrary();
     if (activeInstrumentId === id) {
@@ -975,20 +1240,27 @@ export default function App() {
   };
 
   const handleUpdateInstrument = async (updated: SavedInstrument) => {
-    await updateInstrumentMetadata(updated);
+    // Update React memory & cache synchronously without killing held notes!
     setInstruments((prev) =>
       prev.map((i) => (i.id === updated.id ? updated : i)).sort((a, b) => a.programNumber - b.programNumber)
     );
-    if (loadedInstrument && loadedInstrument.instrument.id === updated.id) {
-      const nextLoaded: LoadedInstrument = { ...loadedInstrument, instrument: updated };
-      setLoadedInstrument(nextLoaded);
-      engine.setLoadedInstrument(nextLoaded);
+    const cached = instrumentCacheRef.current.get(updated.id);
+    if (cached) {
+      cacheInstrument({ ...cached, instrument: updated });
     }
+    if (loadedInstrumentRef.current && loadedInstrumentRef.current.instrument.id === updated.id) {
+      const nextLoaded: LoadedInstrument = { ...loadedInstrumentRef.current, instrument: updated };
+      loadedInstrumentRef.current = nextLoaded;
+      setLoadedInstrument(nextLoaded);
+      engine.updateLoadedInstrumentMeta(updated);
+    }
+    await updateInstrumentMetadata(updated);
   };
 
   const handleSwapZoneEndianness = async (inst: SavedInstrument, zone: ZoneMetadata) => {
     try {
       const updated = await swapSampleEndiannessInDB(inst, zone);
+      instrumentCacheRef.current.delete(updated.id);
       await refreshLibrary();
       await selectSavedInstrument(updated.id, false);
       showToast(t.toastEndianSwapped);
@@ -997,7 +1269,10 @@ export default function App() {
     }
   };
 
-  const activeInst = loadedInstrument?.instrument || null;
+  const activeInst =
+    (activeInstrumentId ? instruments.find((i) => i.id === activeInstrumentId) : null) ||
+    loadedInstrument?.instrument ||
+    null;
   const isLive = view === 'live';
   const expandedMode = isLive && !showScale && !showKeys;
   const localizedMidiStatus = !midiState.supported
@@ -1063,8 +1338,40 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Kronos Function Buttons: Scale Toggle + Keys Toggle + Lang + MIDI + Articulation + FX + Sets + Library */}
+          {/* Right Kronos Function Buttons: Compact Solo/Lower Volume HUD Triggers + Scale/Keys + Lang + MIDI + Articulation + FX + Sets + Library */}
           <div className="flex items-center gap-1 shrink-0 overflow-x-auto no-scrollbar">
+            {/* Compact Solo (Upper) Volume Trigger */}
+            <button
+              type="button"
+              onClick={() => openVolumeHud('upper')}
+              title={t.hudSoloTitle}
+              aria-label={t.soloVolShort(Math.round(masterVolume * 100))}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[10px] sm:text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all shrink-0 ${
+                volumeHudChannel === 'upper'
+                  ? 'border-[#FEF08A] bg-gradient-to-b from-[#F59E0B] to-[#92400E] text-[#090704] shadow-[0_0_10px_rgba(245,158,11,0.5)]'
+                  : 'border-[#6E5620] bg-[#18140A] text-[#FDE68A] hover:border-[#F59E0B]'
+              }`}
+            >
+              <Keyboard className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono">{t.soloVolShort(Math.round(masterVolume * 100))}</span>
+            </button>
+
+            {/* Compact Lower Volume Trigger */}
+            <button
+              type="button"
+              onClick={() => openVolumeHud('lower')}
+              title={t.hudLowerTitle}
+              aria-label={t.lowerVolShort(Math.round((settings.lowerVolume ?? 0.78) * 100))}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2 rounded border text-[10px] sm:text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all shrink-0 ${
+                volumeHudChannel === 'lower'
+                  ? 'border-[#CFFAFE] bg-gradient-to-b from-[#06B6D4] to-[#155E75] text-[#041319] shadow-[0_0_10px_rgba(34,211,238,0.5)]'
+                  : 'border-[#1E6078] bg-[#07141B] text-[#67E8F9] hover:border-[#22D3EE]'
+              }`}
+            >
+              <Music2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono">{t.lowerVolShort(Math.round((settings.lowerVolume ?? 0.78) * 100))}</span>
+            </button>
+
             {/* Independent Scale (Tashreeq) Show/Hide Toggle */}
             <button
               type="button"
@@ -1316,42 +1623,307 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Octave - / + Control */}
-                  <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-[10px] font-bold text-[#9CA3AF] mr-0.5">{t.octaveShort}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {/* Transpose (- / 0 / +) Semitones (-12..+12) */}
+                    <div className="flex items-center gap-0.5 bg-[#0C0C10] border border-[#34353E] rounded px-1 h-7 shrink-0">
+                      <span className="text-[10px] font-bold text-[#9CA3AF] px-1">{t.transposeShort}</span>
+                      <button
+                        type="button"
+                        aria-label={t.transposeMinusAria}
+                        disabled={(settings.transpose ?? 0) <= -12}
+                        onClick={() =>
+                          updateEngineSetting('transpose', Math.max(-12, (settings.transpose ?? 0) - 1))
+                        }
+                        className="h-5 w-5 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={t.transposeResetTitle}
+                        onClick={() => updateEngineSetting('transpose', 0)}
+                        className={`font-mono text-[11px] font-extrabold min-w-[26px] text-center rounded px-0.5 cursor-pointer transition-colors ${
+                          (settings.transpose ?? 0) !== 0
+                            ? 'text-[#09090B] bg-[#F5C443]'
+                            : 'text-[#F5D67A] hover:bg-[#1E1A0F]'
+                        }`}
+                      >
+                        {(settings.transpose ?? 0) > 0
+                          ? `+${settings.transpose}`
+                          : settings.transpose ?? 0}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t.transposePlusAria}
+                        disabled={(settings.transpose ?? 0) >= 12}
+                        onClick={() =>
+                          updateEngineSetting('transpose', Math.min(12, (settings.transpose ?? 0) + 1))
+                        }
+                        className="h-5 w-5 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {/* Octave (- / 0 / +) Full Octaves (-2..+2) */}
+                    <div className="flex items-center gap-0.5 bg-[#0C0C10] border border-[#34353E] rounded px-1 h-7 shrink-0">
+                      <span className="text-[10px] font-bold text-[#9CA3AF] px-1">{t.octaveShort}</span>
+                      <button
+                        type="button"
+                        aria-label={t.octaveMinusAria}
+                        disabled={settings.octaveShift <= -2}
+                        onClick={() =>
+                          updateEngineSetting(
+                            'octaveShift',
+                            Math.max(-2, settings.octaveShift - 1) as -2 | -1 | 0 | 1 | 2
+                          )
+                        }
+                        className="h-5 w-5 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={t.octaveResetTitle}
+                        onClick={() => updateEngineSetting('octaveShift', 0)}
+                        className={`font-mono text-[11px] font-extrabold min-w-[22px] text-center rounded px-0.5 cursor-pointer transition-colors ${
+                          settings.octaveShift !== 0
+                            ? 'text-[#09090B] bg-[#F5C443]'
+                            : 'text-[#F5D67A] hover:bg-[#1E1A0F]'
+                        }`}
+                      >
+                        {settings.octaveShift > 0 ? `+${settings.octaveShift}` : settings.octaveShift}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t.octavePlusAria}
+                        disabled={settings.octaveShift >= 2}
+                        onClick={() =>
+                          updateEngineSetting(
+                            'octaveShift',
+                            Math.min(2, settings.octaveShift + 1) as -2 | -1 | 0 | 1 | 2
+                          )
+                        }
+                        className="h-5 w-5 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {/* Keyboard Split (Upper / Lower) Toggle */}
                     <button
                       type="button"
-                      aria-label={t.octaveMinusAria}
-                      disabled={settings.octaveShift <= -1}
-                      onClick={() =>
-                        updateEngineSetting(
-                          'octaveShift',
-                          Math.max(-1, settings.octaveShift - 1) as -1 | 0 | 1
-                        )
-                      }
-                      className="h-7 w-7 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
+                      onClick={() => {
+                        const next = !settings.splitEnabled;
+                        updateEngineSetting('splitEnabled', next);
+                        if (!next) {
+                          setPickingSplitPoint(false);
+                          setShowSplitSettings(false);
+                        }
+                      }}
+                      aria-pressed={Boolean(settings.splitEnabled)}
+                      title={t.splitTitle}
+                      className={`flex items-center gap-1 h-7 px-2.5 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                        settings.splitEnabled
+                          ? 'bg-gradient-to-b from-[#22D3EE] via-[#0891B2] to-[#155E75] border-[#CFFAFE] text-[#041319] shadow-[0_0_8px_rgba(34,211,238,0.45)]'
+                          : 'bg-[#0E0E12] border-[#3F404A] text-[#C8CBD3] hover:border-[#22D3EE]'
+                      }`}
                     >
-                      <Minus className="w-3.5 h-3.5" />
+                      <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t.splitBtn}</span>
                     </button>
-                    <span className="font-mono text-xs font-extrabold text-[#F5D67A] w-6 text-center">
-                      {settings.octaveShift > 0 ? `+${settings.octaveShift}` : settings.octaveShift}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={t.octavePlusAria}
-                      disabled={settings.octaveShift >= 1}
-                      onClick={() =>
-                        updateEngineSetting(
-                          'octaveShift',
-                          Math.min(1, settings.octaveShift + 1) as -1 | 0 | 1
-                        )
-                      }
-                      className="h-7 w-7 rounded border border-[#45464F] bg-gradient-to-b from-[#2A2B32] to-[#131418] hover:border-[#D4AF37] disabled:opacity-35 text-[#F5EFE0] flex items-center justify-center cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
+
+                    {/* Lower Hold + Lower Lock + Stop Lower + Compact Split Settings Toggle */}
+                    {(settings.splitEnabled || lowerLocked) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => updateEngineSetting('lowerHold', !settings.lowerHold)}
+                          aria-pressed={Boolean(settings.lowerHold)}
+                          title={t.lowerHoldTitle}
+                          className={`flex items-center gap-1 h-7 px-2.5 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                            settings.lowerHold
+                              ? 'bg-gradient-to-b from-[#FDE047] via-[#F59E0B] to-[#B45309] border-[#FEF9C3] text-[#090704] shadow-[0_0_8px_rgba(245,158,11,0.5)]'
+                              : 'bg-[#071117] border-[#1E6078] text-[#A5F3FC] hover:border-[#F59E0B]'
+                          }`}
+                        >
+                          {settings.lowerHold ? (
+                            <Lock className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Unlock className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{t.lowerHoldBtn}</span>
+                        </button>
+
+                        {/* Independent Lower Channel Lock (survives Upper pad changes!) */}
+                        <button
+                          type="button"
+                          onClick={handleToggleLowerLock}
+                          aria-pressed={lowerLocked}
+                          title={t.lowerLockTitle}
+                          className={`flex items-center gap-1 h-7 px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+                            lowerLocked
+                              ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FFFBEB] text-[#090704] shadow-[0_0_12px_rgba(245,158,11,0.75)]'
+                              : 'bg-[#17130A] border-[#6E5620] text-[#F5D67A] hover:border-[#FBBF24]'
+                          }`}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.lowerLockBtn}</span>
+                        </button>
+
+                        {/* Prominent Stop Lower button (20ms fade-out, keeps Upper untouched) */}
+                        <button
+                          type="button"
+                          onClick={() => engine.stopLower()}
+                          title={t.stopLowerTitle}
+                          className={`flex items-center gap-1 h-7 px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap cursor-pointer transition-all ${
+                            (telemetry.lowerPlayingCount ?? 0) > 0
+                              ? 'bg-gradient-to-b from-[#FB7185] via-[#E11D48] to-[#9F1239] border-[#FFE4E6] text-white shadow-[0_0_10px_rgba(244,63,94,0.55)]'
+                              : 'bg-[#1F0C10] border-[#7F1D1D] text-[#FDA4AF] hover:bg-[#3B111A] hover:border-[#FB7185]'
+                          }`}
+                        >
+                          <Square className="w-3 h-3 shrink-0 fill-current" />
+                          <span>{t.stopLowerBtn}</span>
+                        </button>
+
+                        {/* Compact Toggle for Large Split Settings Strip */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSplitSettings((open) => {
+                              if (open) setPickingSplitPoint(false);
+                              return !open;
+                            });
+                          }}
+                          aria-pressed={showSplitSettings}
+                          title={t.splitSettingsTitle}
+                          className={`flex items-center gap-1 h-7 px-2 rounded border text-[11px] font-bold whitespace-nowrap cursor-pointer transition-all ${
+                            showSplitSettings
+                              ? 'bg-[#155E75] border-[#67E8F9] text-white'
+                              : 'bg-[#071117] border-[#1E6078] text-[#67E8F9] hover:border-[#22D3EE]'
+                          }`}
+                        >
+                          <Settings className="w-3.5 h-3.5 shrink-0" />
+                          <span className="hidden sm:inline">{t.splitSettingsBtn}</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {/* Large Split Settings Strip (collapsed by default so stage stays spacious!) */}
+                {settings.splitEnabled && showSplitSettings && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 bg-[#081A22] border-b border-[#164E63] text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="font-bold text-[#67E8F9] shrink-0">{t.lowerLabel}:</span>
+                      <select
+                        aria-label={t.lowerSoundLabel}
+                        value={settings.lowerInstrumentId || ''}
+                        onChange={(e) => void handleSelectLowerInstrument(e.target.value || null)}
+                        className="bg-[#071117] border border-[#1E6078] rounded px-2 py-0.5 text-[11px] font-bold text-[#ECFEFF] max-w-[165px] focus:outline-none focus:border-[#22D3EE]"
+                      >
+                        <option value="">{t.lowerSoundNone}</option>
+                        {instruments
+                          .filter((i) => i.id !== activeInstrumentId)
+                          .map((i) => (
+                            <option key={i.id} value={i.id}>
+                              {formatKronosBankSlot(i.programNumber)} {i.name}
+                            </option>
+                          ))}
+                      </select>
+
+                      <div className="flex items-center gap-1 bg-[#071117] border border-[#1E6078] rounded px-1.5 py-0.5" dir="ltr">
+                        <span className="text-[10px] text-[#67E8F9] font-bold">{t.splitPointLabel}</span>
+                        <select
+                          aria-label={t.splitPointLabel}
+                          value={settings.splitPoint ?? 60}
+                          onChange={(e) => updateEngineSetting('splitPoint', Number(e.target.value))}
+                          className="bg-transparent text-[#ECFEFF] font-mono text-[11px] font-bold focus:outline-none"
+                        >
+                          {[36, 41, 43, 45, 48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 72].map((m) => (
+                            <option key={m} value={m} className="bg-[#09090C] text-[#ECFEFF]">
+                              {midiToNoteName(m)}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setPickingSplitPoint((p) => !p)}
+                          title={t.splitPickKeyHint}
+                          className={`flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                            pickingSplitPoint
+                              ? 'bg-[#22D3EE] text-[#041319]'
+                              : 'bg-[#0E3140] text-[#67E8F9] hover:bg-[#155E75]'
+                          }`}
+                        >
+                          <Crosshair className="w-3 h-3" />
+                          <span>{pickingSplitPoint ? t.splitPickKeyHint : t.splitPickKeyBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0" dir="ltr">
+                      <label className="flex items-center gap-1.5 text-[10px] text-[#A5F3FC]">
+                        <span className="font-bold">{t.lowerVolumeLabel}</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1.2}
+                          step={0.01}
+                          value={settings.lowerVolume ?? 0.78}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            engine.setLowerVolume(v);
+                            updateEngineSetting('lowerVolume', v);
+                          }}
+                          className="juzi-slider w-16 sm:w-20"
+                        />
+                        <span className="font-mono text-[#67E8F9] w-8 text-right">
+                          {Math.round((settings.lowerVolume ?? 0.78) * 100)}%
+                        </span>
+                      </label>
+
+                      <div className="flex items-center gap-0.5 bg-[#071117] border border-[#1E6078] rounded px-1 h-6">
+                        <span className="text-[10px] text-[#67E8F9] font-bold px-0.5">{t.lowerOctaveLabel}</span>
+                        <button
+                          type="button"
+                          disabled={(settings.lowerOctave ?? 0) <= -2}
+                          onClick={() =>
+                            updateEngineSetting(
+                              'lowerOctave',
+                              Math.max(-2, (settings.lowerOctave ?? 0) - 1) as -2 | -1 | 0 | 1 | 2
+                            )
+                          }
+                          className="h-4 w-4 rounded bg-[#0E3140] hover:bg-[#155E75] disabled:opacity-35 text-[#ECFEFF] flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="w-2.5 h-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateEngineSetting('lowerOctave', 0)}
+                          className="font-mono text-[10px] font-bold text-[#67E8F9] min-w-[20px] text-center cursor-pointer"
+                        >
+                          {(settings.lowerOctave ?? 0) > 0
+                            ? `+${settings.lowerOctave}`
+                            : settings.lowerOctave ?? 0}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={(settings.lowerOctave ?? 0) >= 2}
+                          onClick={() =>
+                            updateEngineSetting(
+                              'lowerOctave',
+                              Math.min(2, (settings.lowerOctave ?? 0) + 1) as -2 | -1 | 0 | 1 | 2
+                            )
+                          }
+                          className="h-4 w-4 rounded bg-[#0E3140] hover:bg-[#155E75] disabled:opacity-35 text-[#ECFEFF] flex items-center justify-center cursor-pointer"
+                        >
+                          <Plus className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <LiveKeyboard
                   baseMidi={48}
@@ -1359,6 +1931,9 @@ export default function App() {
                   activeNotes={activeNotes}
                   tashreeqCents={tashreeqCents}
                   disabled={!activeInst}
+                  splitEnabled={Boolean(settings.splitEnabled)}
+                  splitPoint={settings.splitPoint ?? 60}
+                  pickingSplitPoint={pickingSplitPoint}
                   onNoteOn={handleNoteOn}
                   onNoteOff={handleNoteOff}
                 />
@@ -1582,13 +2157,53 @@ export default function App() {
                 </button>
 
                 <div className="flex items-center gap-1 rounded-md border border-[#342C1B] bg-[#09090C] p-0.5" dir="ltr">
+                  <span className="text-[11px] text-[#8C8269] px-1.5 font-mono">{t.transposeShort}</span>
+                  <button
+                    type="button"
+                    aria-label={t.transposeMinusAria}
+                    disabled={(settings.transpose ?? 0) <= -12}
+                    onClick={() =>
+                      updateEngineSetting('transpose', Math.max(-12, (settings.transpose ?? 0) - 1))
+                    }
+                    className="px-2 py-1 text-xs font-bold rounded text-[#C8BE9F] hover:bg-[#1C180E] disabled:opacity-35 cursor-pointer"
+                  >
+                    -
+                  </button>
+                  <button
+                    type="button"
+                    title={t.transposeResetTitle}
+                    onClick={() => updateEngineSetting('transpose', 0)}
+                    className={`px-2 py-1 text-xs font-mono font-bold rounded cursor-pointer ${
+                      (settings.transpose ?? 0) !== 0
+                        ? 'bg-[#D4AF37] text-[#09090B]'
+                        : 'text-[#F3D37A]'
+                    }`}
+                  >
+                    {(settings.transpose ?? 0) > 0
+                      ? `+${settings.transpose}`
+                      : settings.transpose ?? 0}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.transposePlusAria}
+                    disabled={(settings.transpose ?? 0) >= 12}
+                    onClick={() =>
+                      updateEngineSetting('transpose', Math.min(12, (settings.transpose ?? 0) + 1))
+                    }
+                    className="px-2 py-1 text-xs font-bold rounded text-[#C8BE9F] hover:bg-[#1C180E] disabled:opacity-35 cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 rounded-md border border-[#342C1B] bg-[#09090C] p-0.5" dir="ltr">
                   <span className="text-[11px] text-[#8C8269] px-1.5 font-mono">{t.octaveShort}</span>
-                  {([-1, 0, 1] as const).map((oct) => (
+                  {([-2, -1, 0, 1, 2] as const).map((oct) => (
                     <button
                       key={oct}
                       type="button"
                       onClick={() => updateEngineSetting('octaveShift', oct)}
-                      className={`px-2.5 py-1.5 text-xs font-mono font-bold rounded cursor-pointer ${
+                      className={`px-2 py-1.5 text-xs font-mono font-bold rounded cursor-pointer ${
                         settings.octaveShift === oct ? 'bg-[#D4AF37] text-[#09090B]' : 'text-[#C8BE9F]'
                       }`}
                     >
@@ -1631,6 +2246,150 @@ export default function App() {
                   <Square className="w-3.5 h-3.5" />
                   <span>{t.panicBtn}</span>
                 </button>
+              </div>
+            </div>
+
+            {/* Keyboard Split (Upper / Lower — Bass & Pad) */}
+            <div className="chassis-surface rounded-lg border border-[#164E63] p-4 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-extrabold text-[#67E8F9]">
+                  <Columns2 className="w-4 h-4 text-[#22D3EE]" />
+                  <span>{t.splitTitle}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => updateEngineSetting('splitEnabled', !settings.splitEnabled)}
+                    className={`px-3 py-1 rounded text-xs font-bold border cursor-pointer transition-colors ${
+                      settings.splitEnabled
+                        ? 'bg-[#22D3EE] border-[#CFFAFE] text-[#041319]'
+                        : 'bg-[#0C0C10] border-[#3F404A] text-[#9CA3AF]'
+                    }`}
+                  >
+                    {settings.splitEnabled ? t.splitOn : t.splitOff}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateEngineSetting('lowerHold', !settings.lowerHold)}
+                    aria-pressed={Boolean(settings.lowerHold)}
+                    title={t.lowerHoldTitle}
+                    className={`flex items-center gap-1 px-3 py-1 rounded text-xs font-bold border cursor-pointer transition-colors ${
+                      settings.lowerHold
+                        ? 'bg-gradient-to-b from-[#FDE047] via-[#F59E0B] to-[#B45309] border-[#FEF9C3] text-[#090704]'
+                        : 'bg-[#071117] border-[#1E6078] text-[#A5F3FC] hover:border-[#F59E0B]'
+                    }`}
+                  >
+                    {settings.lowerHold ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                    <span>{t.lowerHoldBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleLowerLock}
+                    aria-pressed={lowerLocked}
+                    title={t.lowerLockTitle}
+                    className={`flex items-center gap-1 px-3 py-1 rounded text-xs font-extrabold border cursor-pointer transition-colors ${
+                      lowerLocked
+                        ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FFFBEB] text-[#090704] shadow-[0_0_10px_rgba(245,158,11,0.65)]'
+                        : 'bg-[#17130A] border-[#6E5620] text-[#F5D67A] hover:border-[#FBBF24]'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>{t.lowerLockBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engine.stopLower()}
+                    title={t.stopLowerTitle}
+                    className={`flex items-center gap-1 px-3 py-1 rounded text-xs font-extrabold border cursor-pointer transition-colors ${
+                      (telemetry.lowerPlayingCount ?? 0) > 0
+                        ? 'bg-gradient-to-b from-[#FB7185] via-[#E11D48] to-[#9F1239] border-[#FFE4E6] text-white'
+                        : 'bg-[#1F0C10] border-[#7F1D1D] text-[#FDA4AF] hover:bg-[#3B111A]'
+                    }`}
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>{t.stopLowerBtn}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
+                <label className="md:col-span-5 flex flex-col gap-1 text-xs">
+                  <span className="text-[#A5F3FC] font-bold">{t.lowerSoundLabel}</span>
+                  <select
+                    aria-label={t.lowerSoundLabel}
+                    value={settings.lowerInstrumentId || ''}
+                    onChange={(e) => void handleSelectLowerInstrument(e.target.value || null)}
+                    className="bg-[#071117] border border-[#1E6078] rounded-md px-3 py-2 text-xs sm:text-sm font-bold text-[#ECFEFF] focus:outline-none focus:border-[#22D3EE]"
+                  >
+                    <option value="">{t.lowerSoundNone}</option>
+                    {instruments
+                      .filter((i) => i.id !== activeInstrumentId)
+                      .map((i) => (
+                        <option key={i.id} value={i.id}>
+                          {formatKronosBankSlot(i.programNumber)} — {i.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+
+                <label className="md:col-span-2 flex flex-col gap-1 text-xs">
+                  <span className="text-[#A5F3FC] font-bold">{t.splitPointLabel}</span>
+                  <select
+                    aria-label={t.splitPointLabel}
+                    value={settings.splitPoint ?? 60}
+                    onChange={(e) => updateEngineSetting('splitPoint', Number(e.target.value))}
+                    className="bg-[#071117] border border-[#1E6078] rounded-md px-2.5 py-2 text-xs font-mono font-bold text-[#ECFEFF] focus:outline-none focus:border-[#22D3EE]"
+                    dir="ltr"
+                  >
+                    {[36, 41, 43, 45, 48, 50, 52, 53, 55, 57, 59, 60, 62, 64, 65, 67, 69, 72].map((m) => (
+                      <option key={m} value={m}>
+                        {midiToNoteName(m)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="md:col-span-3 flex flex-col gap-1.5 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-[#A5F3FC] font-bold">{t.lowerVolumeLabel}</span>
+                    <span className="font-mono text-[#67E8F9]">
+                      {Math.round((settings.lowerVolume ?? 0.78) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1.2}
+                    step={0.01}
+                    value={settings.lowerVolume ?? 0.78}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      engine.setLowerVolume(v);
+                      updateEngineSetting('lowerVolume', v);
+                    }}
+                    className="juzi-slider w-full"
+                  />
+                </label>
+
+                <div className="md:col-span-2 flex flex-col gap-1 text-xs">
+                  <span className="text-[#A5F3FC] font-bold">{t.lowerOctaveLabel}</span>
+                  <div className="flex items-center justify-between gap-1 rounded-md border border-[#1E6078] bg-[#071117] p-0.5" dir="ltr">
+                    {([-2, -1, 0, 1, 2] as const).map((oct) => (
+                      <button
+                        key={oct}
+                        type="button"
+                        onClick={() => updateEngineSetting('lowerOctave', oct)}
+                        className={`flex-1 py-1 text-[11px] font-mono font-bold rounded cursor-pointer ${
+                          (settings.lowerOctave ?? 0) === oct
+                            ? 'bg-[#22D3EE] text-[#041319]'
+                            : 'text-[#A5F3FC]'
+                        }`}
+                      >
+                        {oct > 0 ? `+${oct}` : oct}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1731,7 +2490,7 @@ export default function App() {
                 <span className="font-bold text-[#F2EFE7]">
                   {t.appVersionLabel}{' '}
                   <span className="font-mono text-[#F5D67A]" dir="ltr">
-                    v{APP_VERSION}
+                    v{effectiveVersion}
                   </span>
                 </span>
                 <span className="text-[11px] text-[#9E947A]">
@@ -1920,11 +2679,13 @@ export default function App() {
         </div>
       )}
 
-      {/* Sleek Black & Gold Update Available Modal */}
+      {/* Sleek Black & Gold In-App Live OTA Update Modal (Zero external redirects!) */}
       {updateModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setUpdateModal(null)}
+          onClick={() => {
+            if (!otaSyncing) setUpdateModal(null);
+          }}
         >
           <div
             className="w-full max-w-md rounded-xl border border-[#D4AF37] bg-gradient-to-b from-[#171510] to-[#09090B] p-5 text-[#F2EFE7] shadow-[0_16px_48px_rgba(0,0,0,0.92)] flex flex-col gap-4"
@@ -1935,14 +2696,15 @@ export default function App() {
           >
             <div className="flex items-center justify-between border-b border-[#342C1B] pb-3">
               <div className="flex items-center gap-2 text-[#F5D67A]">
-                <Download className="w-5 h-5 text-[#F59E0B]" />
+                <RefreshCw className={`w-5 h-5 text-[#F59E0B] ${otaSyncing ? 'animate-spin' : ''}`} />
                 <h2 className="text-base font-extrabold">{t.updateAvailableTitle}</h2>
               </div>
               <button
                 type="button"
+                disabled={otaSyncing}
                 onClick={() => setUpdateModal(null)}
                 aria-label={t.closeBtn}
-                className="p-1 text-[#9E947A] hover:text-[#F5D67A] cursor-pointer"
+                className="p-1 text-[#9E947A] hover:text-[#F5D67A] disabled:opacity-40 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1952,7 +2714,7 @@ export default function App() {
               <div className="rounded-md border border-[#2B2417] bg-[#0B0B0F] p-2.5">
                 <div className="text-[#9E947A] mb-0.5">{t.updateCurrentLabel}</div>
                 <div className="font-mono font-bold text-[#CFC6A8]" dir="ltr">
-                  v{APP_VERSION}
+                  v{effectiveVersion}
                 </div>
               </div>
               <div className="rounded-md border border-[#7D6324] bg-[#1A1508] p-2.5">
@@ -1972,20 +2734,47 @@ export default function App() {
               </p>
             </div>
 
+            {(otaSyncing || otaDone || otaProgress) && (
+              <div className="rounded-md border border-[#5D491F] bg-[#0C0B08] p-3 flex flex-col gap-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#F5D67A]">
+                    {otaDone ? t.otaUpdateComplete : t.otaUpdatingLabel(otaProgress?.percent ?? 0)}
+                  </span>
+                  <span className="font-mono text-[#FEF08A]" dir="ltr">
+                    {otaProgress?.percent ?? 0}%
+                  </span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-[#1C180F] border border-[#3E3219] overflow-hidden">
+                  <div
+                    style={{ width: `${Math.max(0, Math.min(100, otaProgress?.percent ?? 0))}%` }}
+                    className="h-full bg-gradient-to-r from-[#B45309] via-[#F59E0B] to-[#FEF08A] transition-all duration-200"
+                  />
+                </div>
+                <div className="text-[10px] text-[#9E947A]">{t.indexedDbSafeNote}</div>
+              </div>
+            )}
+
+            {otaError && (
+              <div className="rounded-md border border-[#7C3227] bg-[#1B0D0B] px-3 py-2 text-xs text-[#F4A599]">
+                {otaError}
+              </div>
+            )}
+
             <div className="flex items-center gap-2 pt-1">
-              <a
-                href={updateModal.downloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-gradient-to-b from-[#FEF08A] via-[#E5A91A] to-[#9E6B09] border border-[#FFFBEB] text-[#090704] text-sm font-extrabold hover:brightness-110 transition-all"
-              >
-                <Download className="w-4 h-4" />
-                <span>{t.downloadUpdateNow}</span>
-              </a>
               <button
                 type="button"
+                disabled={otaSyncing || otaDone}
+                onClick={() => void handleStartInAppUpdate()}
+                className="flex-1 flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-gradient-to-b from-[#FEF08A] via-[#E5A91A] to-[#9E6B09] border border-[#FFFBEB] text-[#090704] text-sm font-extrabold hover:brightness-110 disabled:opacity-60 transition-all cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${otaSyncing ? 'animate-spin' : ''}`} />
+                <span>{otaError ? t.otaRetryBtn : t.downloadUpdateNow}</span>
+              </button>
+              <button
+                type="button"
+                disabled={otaSyncing}
                 onClick={() => setUpdateModal(null)}
-                className="h-10 px-4 rounded-lg border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] text-[#E5E7EB] text-xs font-bold cursor-pointer"
+                className="h-10 px-4 rounded-lg border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-xs font-bold cursor-pointer"
               >
                 {t.closeBtn}
               </button>
@@ -1993,6 +2782,16 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <VolumeHudOverlay
+        channel={volumeHudChannel}
+        upperVolume={masterVolume}
+        lowerVolume={settings.lowerVolume ?? 0.78}
+        interactionTick={volumeHudTick}
+        onChangeUpper={handleChangeUpperVolume}
+        onChangeLower={handleChangeLowerVolume}
+        onClose={() => setVolumeHudChannel(null)}
+      />
 
       <OfflineBadge />
     </div>

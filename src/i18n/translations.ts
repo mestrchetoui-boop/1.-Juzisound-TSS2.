@@ -95,6 +95,11 @@ export interface Translations {
   updateLatestLabel: string;
   updateNotesLabel: string;
   downloadUpdateNow: string;
+  otaUpdatingLabel: (pct: number) => string;
+  otaUpdateComplete: string;
+  otaUpdateFailed: string;
+  otaCacheUnavailable: string;
+  otaRetryBtn: string;
   closeBtn: string;
   updateOfflineMsg: string;
   updateLatestToast: string;
@@ -104,6 +109,41 @@ export interface Translations {
   toastSettingsSaved: (name: string) => string;
   toastLayerEnabled: (name: string) => string;
   toastLayerFailed: string;
+
+  // Transpose & Keyboard Split (Upper / Lower)
+  transposeShort: string;
+  transposeResetTitle: string;
+  transposeMinusAria: string;
+  transposePlusAria: string;
+  octaveResetTitle: string;
+  splitBtn: string;
+  splitTitle: string;
+  splitOn: string;
+  splitOff: string;
+  splitPointLabel: string;
+  splitPickKeyBtn: string;
+  splitPickKeyHint: string;
+  lowerSoundLabel: string;
+  lowerSoundNone: string;
+  lowerVolumeLabel: string;
+  lowerOctaveLabel: string;
+  upperLabel: string;
+  lowerLabel: string;
+  lowerHoldBtn: string;
+  lowerHoldTitle: string;
+  stopLowerBtn: string;
+  stopLowerTitle: string;
+  splitSettingsBtn: string;
+  splitSettingsTitle: string;
+  lowerLockBtn: string;
+  lowerLockTitle: string;
+  soloVolShort: (pct: number) => string;
+  lowerVolShort: (pct: number) => string;
+  hudSoloTitle: string;
+  hudLowerTitle: string;
+  toastSplitPointSet: (noteName: string) => string;
+  toastLowerEnabled: (name: string) => string;
+  toastLowerFailed: string;
   toastPackExported: (instCount: number, sampleCount: number) => string;
   toastPackShared: (instCount: number, sampleCount: number) => string;
   toastPackExportFailed: string;
@@ -300,7 +340,12 @@ const AR: Translations = {
   updateCurrentLabel: 'الإصدار الحالي',
   updateLatestLabel: 'الإصدار الجديد',
   updateNotesLabel: 'تفاصيل التحديث',
-  downloadUpdateNow: 'تحميل التحديث الآن',
+  downloadUpdateNow: 'تحديث التطبيق الآن',
+  otaUpdatingLabel: (pct) => `جاري تنزيل التحديث داخل التطبيق... ${pct}%`,
+  otaUpdateComplete: 'اكتمل التحديث! جاري إعادة تشغيل الواجهة...',
+  otaUpdateFailed: 'تعذر تنزيل التحديث داخل التطبيق. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.',
+  otaCacheUnavailable: 'التخزين المؤقت للتحديث غير متاح على هذا الجهاز حالياً.',
+  otaRetryBtn: 'إعادة المحاولة',
   closeBtn: 'إغلاق',
   updateOfflineMsg: 'لا يوجد اتصال بالإنترنت، التطبيق يعمل في وضع الحفلات الأوفلاين.',
   updateLatestToast: 'أنت تستخدم أحدث إصدار من التطبيق.',
@@ -309,6 +354,40 @@ const AR: Translations = {
   toastSettingsSaved: (name) => `تم حفظ إعدادات «${name}»`,
   toastLayerEnabled: (name) => `تم تفعيل الطبقة الثانية: «${name}»`,
   toastLayerFailed: 'تعذر تحميل الطبقة الثانية.',
+
+  transposeShort: 'ترانسبوز',
+  transposeResetTitle: 'اضغط لتصفير الترانسبوز (0)',
+  transposeMinusAria: 'خفض الترانسبوز نصف تون',
+  transposePlusAria: 'رفع الترانسبوز نصف تون',
+  octaveResetTitle: 'اضغط لتصفير الأوكتاف (0)',
+  splitBtn: 'تقسيم',
+  splitTitle: 'تقسيم الكلافيي يمين (Upper) ويسار (Lower)',
+  splitOn: 'مفعّل',
+  splitOff: 'مغلق',
+  splitPointLabel: 'نقطة التقسيم',
+  splitPickKeyBtn: 'اضغط مفتاحاً',
+  splitPickKeyHint: 'اضغط على أي مفتاح لتحديد نقطة التقسيم',
+  lowerSoundLabel: 'صوت اليسار (Lower)',
+  lowerSoundNone: '— اختر صوتاً لليسار (باص / أرضية) —',
+  lowerVolumeLabel: 'مستوى اليسار',
+  lowerOctaveLabel: 'أوكتاف اليسار',
+  upperLabel: 'يمين Upper',
+  lowerLabel: 'يسار Lower',
+  lowerHoldBtn: 'تثبيت الأرضية',
+  lowerHoldTitle: 'تثبيت صوت اليسار (Lower Hold) حتى الضغط على كورد جديد',
+  stopLowerBtn: 'إيقاف الأرضية',
+  stopLowerTitle: 'إيقاف صوت الجهة اليسرى (Lower) فوراً دون التأثير على اليمين',
+  splitSettingsBtn: 'إعدادات التقسيم',
+  splitSettingsTitle: 'إظهار أو إخفاء إعدادات صوت اليسار ونقطة التقسيم لتوسيع الشاشة',
+  lowerLockBtn: 'قفل الأرضية',
+  lowerLockTitle: 'قفل صوت اليسار (Lower) بحيث يستمر متواصلاً ولا يتغير عند التبديل بين مربعات اليد اليمنى',
+  soloVolShort: (pct) => `الصولو ${pct}%`,
+  lowerVolShort: (pct) => `الأرضية ${pct}%`,
+  hudSoloTitle: 'مستوى صوت الصولو (Upper)',
+  hudLowerTitle: 'مستوى صوت الأرضية (Lower)',
+  toastSplitPointSet: (n) => `تم ضبط نقطة التقسيم عند ${n}`,
+  toastLowerEnabled: (name) => `تم تعيين صوت اليسار: «${name}»`,
+  toastLowerFailed: 'تعذر تحميل صوت اليسار.',
   toastPackExported: (ic, sc) => `تم تصدير السيت الكامل (${ic} صوت · ${sc} عينة)`,
   toastPackShared: (ic, sc) => `جاهز للمشاركة (${ic} صوت · ${sc} عينة)`,
   toastPackExportFailed: 'فشل تصدير السيت الكامل.',
@@ -507,7 +586,12 @@ const EN: Translations = {
   updateCurrentLabel: 'Current Version',
   updateLatestLabel: 'New Version',
   updateNotesLabel: 'Release Notes',
-  downloadUpdateNow: 'Download Update Now',
+  downloadUpdateNow: 'Update App Now',
+  otaUpdatingLabel: (pct) => `Downloading in-app update... ${pct}%`,
+  otaUpdateComplete: 'Update complete! Reloading interface...',
+  otaUpdateFailed: 'Failed to sync the in-app update. Check your internet connection and retry.',
+  otaCacheUnavailable: 'In-app update cache is unavailable on this WebView.',
+  otaRetryBtn: 'Retry',
   closeBtn: 'Close',
   updateOfflineMsg: 'No internet connection. The app is running in offline live mode.',
   updateLatestToast: 'You are using the latest version of the app.',
@@ -516,6 +600,40 @@ const EN: Translations = {
   toastSettingsSaved: (name) => `Saved settings for "${name}"`,
   toastLayerEnabled: (name) => `Dual layer enabled: "${name}"`,
   toastLayerFailed: 'Could not load secondary layer.',
+
+  transposeShort: 'TRANS',
+  transposeResetTitle: 'Click to reset transpose (0)',
+  transposeMinusAria: 'Transpose down one semitone',
+  transposePlusAria: 'Transpose up one semitone',
+  octaveResetTitle: 'Click to reset octave (0)',
+  splitBtn: 'Split',
+  splitTitle: 'Keyboard Split: Right (Upper) / Left (Lower)',
+  splitOn: 'ON',
+  splitOff: 'OFF',
+  splitPointLabel: 'Split Point',
+  splitPickKeyBtn: 'Tap Key',
+  splitPickKeyHint: 'Press any key to set the split point',
+  lowerSoundLabel: 'Lower Sound',
+  lowerSoundNone: '— Select Left Hand Sound (Bass / Pad) —',
+  lowerVolumeLabel: 'Lower Vol',
+  lowerOctaveLabel: 'Lower Oct',
+  upperLabel: 'Upper',
+  lowerLabel: 'Lower',
+  lowerHoldBtn: 'Lower Hold',
+  lowerHoldTitle: 'Latch left-hand Lower chord until a new Lower chord is played',
+  stopLowerBtn: 'Stop Lower',
+  stopLowerTitle: 'Fade out left-hand Lower sound immediately (20ms) without affecting Upper',
+  splitSettingsBtn: 'Split Setup',
+  splitSettingsTitle: 'Show or hide Lower sound, split point, volume, and octave settings',
+  lowerLockBtn: 'Lower Lock',
+  lowerLockTitle: 'Lock Lower channel so left-hand sound keeps playing unchanged while switching Upper pads',
+  soloVolShort: (pct) => `Solo ${pct}%`,
+  lowerVolShort: (pct) => `Lower ${pct}%`,
+  hudSoloTitle: 'Solo Volume (Upper)',
+  hudLowerTitle: 'Lower Volume (Left Hand)',
+  toastSplitPointSet: (n) => `Split point set to ${n}`,
+  toastLowerEnabled: (name) => `Lower sound assigned: "${name}"`,
+  toastLowerFailed: 'Could not load lower sound.',
   toastPackExported: (ic, sc) => `Exported full sound pack (${ic} sounds · ${sc} samples)`,
   toastPackShared: (ic, sc) => `Ready to share (${ic} sounds · ${sc} samples)`,
   toastPackExportFailed: 'Failed to export sound pack.',

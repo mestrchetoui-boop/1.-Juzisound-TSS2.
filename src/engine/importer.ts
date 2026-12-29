@@ -32,8 +32,15 @@ export const DEFAULT_INSTRUMENT_SETTINGS: InstrumentSettings = {
   warmEqEnabled: true,
   glideMs: 45,
   playMode: 'mono',
+  transpose: 0,
   octaveShift: 0,
   pitchBendRange: 2,
+  splitEnabled: false,
+  splitPoint: 60,
+  lowerInstrumentId: null,
+  lowerVolume: 0.78,
+  lowerOctave: 0,
+  lowerHold: false,
 };
 
 function uid(prefix: string): string {

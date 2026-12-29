@@ -37,10 +37,17 @@ export interface InstrumentSettings {
   warmEqEnabled: boolean; // 3-Band warm Kronos EQ (+2dB low, -1.5dB mid, +2dB high)
   glideMs: number; // 0..600
   playMode: PlayMode;
-  octaveShift: -1 | 0 | 1;
+  transpose?: number; // -12..+12 semitones (applies to Upper & Lower together)
+  octaveShift: -2 | -1 | 0 | 1 | 2; // Upper octave shift
   pitchBendRange: 2 | 5 | 7 | 12;
   layerInstrumentId?: string | null;
   layerVolume?: number; // 0..1.2 secondary Dual Layer gain
+  splitEnabled?: boolean; // Upper / Lower Keyboard Split ON/OFF
+  splitPoint?: number; // MIDI note number (keys < splitPoint => Lower, >= splitPoint => Upper)
+  lowerInstrumentId?: string | null; // Left hand Lower sound ID (Bass / Strings Pad)
+  lowerVolume?: number; // 0..1.2 independent Lower volume
+  lowerOctave?: -2 | -1 | 0 | 1 | 2; // independent Lower octave shift
+  lowerHold?: boolean; // Korg-style Lower Hold / Memory sustain for left hand
 }
 
 export type KronosSlotColor =
@@ -213,4 +220,5 @@ export interface VoiceTelemetry {
   activeZoneRate: number | null;
   velocity: number;
   playingCount: number;
+  lowerPlayingCount?: number;
 }

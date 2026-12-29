@@ -1,6 +1,7 @@
 {
   "version": "1.0.1",
-  "notes": "تحسين محرك الصوت لمنع التقطيع على الأندرويد + دعم اختيار عدة ملفات ومجلد عينات KMP/KSF + أيقونة التطبيق الرسمية.",
-  "notesEn": "Optimized audio engine for low-end Android + multi-file & folder KMP/KSF import + official Kronos app icon.",
-  "downloadUrl": "https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest"
+  "notes": "تحسين محرك الصوت لمنع التقطيع على الأندرويد + دعم اختيار عدة ملفات ومجلد عينات KMP/KSF + أيقونة التطبيق الرسمية + التحديث الحي الداخلي وميزة تثبيت وإيقاف الأرضية.",
+  "notesEn": "Optimized audio engine for low-end Android + multi-file & folder KMP/KSF import + official Kronos app icon + in-app live OTA sync and Lower Hold / Stop Lower.",
+  "otaBaseUrl": "https://mestrchetoui-boop.github.io/1.-Juzisound-TSS2./"
 }
+
