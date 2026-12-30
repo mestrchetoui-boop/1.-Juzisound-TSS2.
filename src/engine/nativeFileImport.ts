@@ -237,8 +237,8 @@ export async function pickNativeMultiFiles(): Promise<NativeFilesResult> {
     const totalSize = picked.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
     const label = picked.length === 1 ? picked[0].name : `${picked.length} files`;
 
-    // Single .ZIP / .SET archive on Android -> pure RandomAccessFileSource slice streaming!
-    if (picked.length === 1 && /\.(zip|set)$/i.test(picked[0].name)) {
+    // Single .ZIP / .SET / .SF2 archive on Android -> pure RandomAccessFileSource slice streaming!
+    if (picked.length === 1 && /\.(zip|set|sf2)$/i.test(picked[0].name)) {
       const f = picked[0];
       if (f.path) {
         let size = Number(f.size) || 0;

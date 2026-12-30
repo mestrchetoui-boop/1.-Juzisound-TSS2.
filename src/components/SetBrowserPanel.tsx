@@ -390,13 +390,25 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
           return;
         }
         if (res.randomAccessArchive) {
-          setIndexStatus(t.indexingZip(res.randomAccessArchive.name));
-          const indexed = await indexZipLazily(res.randomAccessArchive);
-          await ingestEntries(
-            res.randomAccessArchive.name,
-            res.randomAccessArchive.size,
-            indexed
-          );
+          const arc = res.randomAccessArchive;
+          if (/\.sf2$/i.test(arc.name)) {
+            setIndexStatus(t.indexingSf2(arc.name));
+            const idx = await indexSf2Lazily(arc);
+            setSourceLabel(arc.name);
+            setSourceSize(arc.size);
+            setEntries([]);
+            setAllPcgItems([]);
+            setKmpList([]);
+            setKscEntries([]);
+            setSf2Index(idx);
+            setTab('sf2');
+            setIndexing(false);
+            setIndexStatus(null);
+            return;
+          }
+          setIndexStatus(t.indexingZip(arc.name));
+          const indexed = await indexZipLazily(arc);
+          await ingestEntries(arc.name, arc.size, indexed);
           return;
         }
         if (res.files.length > 0) {
