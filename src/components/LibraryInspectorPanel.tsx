@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Download,
+  FileAudio,
+  FolderOpen,
   HardDrive,
   Pencil,
   Play,
@@ -26,6 +28,7 @@ interface LibraryInspectorPanelProps {
   onSwapZoneEndianness: (instrument: SavedInstrument, zone: ZoneMetadata) => Promise<void>;
   onExportPack: () => Promise<void>;
   onImportPack: (file: File) => Promise<void>;
+  onImportFilesToBrowser: (files: File[]) => void;
   onEditInstrument: (inst: SavedInstrument) => void;
   packBusy?: boolean;
 }
@@ -51,6 +54,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
   onSwapZoneEndianness,
   onExportPack,
   onImportPack,
+  onImportFilesToBrowser,
   onEditInstrument,
   packBusy = false,
 }) => {
@@ -58,6 +62,23 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const packInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const fileEl = filesInputRef.current;
+    if (fileEl) {
+      fileEl.setAttribute('multiple', '');
+      fileEl.setAttribute('accept', '*/*');
+    }
+    const folderEl = folderInputRef.current;
+    if (folderEl) {
+      folderEl.setAttribute('multiple', '');
+      folderEl.setAttribute('webkitdirectory', '');
+      folderEl.setAttribute('directory', '');
+      folderEl.setAttribute('accept', '*/*');
+    }
+  }, []);
 
   const activeInst =
     loadedInstrument?.instrument && loadedInstrument.instrument.id === activeInstrumentId
@@ -155,6 +176,38 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
             e.target.value = '';
           }}
         />
+        <input
+          ref={filesInputRef}
+          type="file"
+          multiple
+          accept="*/*"
+          className="hidden"
+          onChange={(e) => {
+            const list = e.target.files ? Array.from(e.target.files) : [];
+            if (list.length > 0) {
+              if (list.length === 1 && /\.jzpack$/i.test(list[0].name)) {
+                void onImportPack(list[0]);
+              } else {
+                onImportFilesToBrowser(list);
+              }
+            }
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          accept="*/*"
+          className="hidden"
+          onChange={(e) => {
+            const list = e.target.files ? Array.from(e.target.files) : [];
+            if (list.length > 0) {
+              onImportFilesToBrowser(list);
+            }
+            e.target.value = '';
+          }}
+        />
 
         <div className="flex items-center justify-between border-b border-[#252016] pb-3">
           <div className="flex items-center gap-2">
@@ -168,25 +221,47 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
           )}
         </div>
 
-        {/* Export / Import Complete Personal Sound Pack */}
+        {/* Universal Import Buttons (All Sound Files / Compressed Sets & Full .SET Folders) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={packBusy}
+            onClick={() => filesInputRef.current?.click()}
+            className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#8E7025] bg-gradient-to-b from-[#2A210D] to-[#171207] hover:border-[#F5D67A] disabled:opacity-40 text-[#FEF08A] text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            <FileAudio className="w-3.5 h-3.5 shrink-0 text-[#F59E0B]" />
+            <span className="truncate">{t.libImportFilesBtn}</span>
+          </button>
+          <button
+            type="button"
+            disabled={packBusy}
+            onClick={() => folderInputRef.current?.click()}
+            className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#3E3219] bg-[#14120C] hover:border-[#D4AF37] disabled:opacity-40 text-[#F3D37A] text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            <FolderOpen className="w-3.5 h-3.5 shrink-0 text-[#D4AF37]" />
+            <span className="truncate">{t.libImportFolderBtn}</span>
+          </button>
+        </div>
+
+        {/* Export / Import Complete Personal Sound Pack (.jzpack) */}
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={packBusy || instruments.length === 0}
             onClick={() => void onExportPack()}
-            className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#7D6324] bg-gradient-to-b from-[#2A210D] to-[#171207] hover:border-[#F5D67A] disabled:opacity-40 text-[#F8E29B] text-xs font-bold cursor-pointer whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-md border border-[#5D491F] bg-[#12100B] hover:border-[#F5D67A] disabled:opacity-40 text-[#E5C158] text-[11px] font-bold cursor-pointer whitespace-nowrap"
           >
-            <Upload className="w-3.5 h-3.5 shrink-0" />
-            <span>{t.exportPackBtn}</span>
+            <Upload className="w-3 h-3 shrink-0" />
+            <span className="truncate">{t.exportPackBtn}</span>
           </button>
           <button
             type="button"
             disabled={packBusy}
             onClick={() => packInputRef.current?.click()}
-            className="flex items-center justify-center gap-1.5 h-9 px-2.5 rounded-md border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-xs font-bold cursor-pointer whitespace-nowrap"
+            className="flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-md border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-[11px] font-bold cursor-pointer whitespace-nowrap"
           >
-            <Download className="w-3.5 h-3.5 shrink-0 text-[#D4AF37]" />
-            <span>{t.importPackBtn}</span>
+            <Download className="w-3 h-3 shrink-0 text-[#D4AF37]" />
+            <span className="truncate">{t.importPackBtn}</span>
           </button>
         </div>
 

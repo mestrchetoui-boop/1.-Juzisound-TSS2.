@@ -124,6 +124,7 @@ export interface Translations {
   otaUpdateFailed: string;
   otaCacheUnavailable: string;
   otaRetryBtn: string;
+  updateDismissBtn: string;
   closeBtn: string;
   updateOfflineMsg: string;
   updateLatestToast: string;
@@ -229,6 +230,8 @@ export interface Translations {
   libraryTitle: string;
   exportPackBtn: string;
   importPackBtn: string;
+  libImportFilesBtn: string;
+  libImportFolderBtn: string;
   libraryEmptyLine1: string;
   libraryEmptyLine2Before: string;
   libraryEmptyLine2Highlight: string;
@@ -456,6 +459,7 @@ const AR: Translations = {
   otaUpdateFailed: 'تعذر تحديث التطبيق. تأكد من الاتصال بالإنترنت وحاول مرة أخرى.',
   otaCacheUnavailable: 'التخزين المؤقت للتحديث غير متاح على هذا الجهاز حالياً.',
   otaRetryBtn: 'إعادة المحاولة',
+  updateDismissBtn: 'تجاهل / لاحقاً',
   closeBtn: 'إغلاق',
   updateOfflineMsg: 'لا يوجد اتصال بالإنترنت، التطبيق يعمل في وضع الحفلات الأوفلاين.',
   updateLatestToast: 'أنت تستخدم أحدث إصدار من التطبيق.',
@@ -562,7 +566,9 @@ const AR: Translations = {
 
   libraryTitle: 'مكتبتي الحية',
   exportPackBtn: 'تصدير السيت لصديق',
-  importPackBtn: 'استيراد سيت',
+  importPackBtn: 'استيراد سيت .jzpack',
+  libImportFilesBtn: 'ملفات أصوات / سيت مضغوط',
+  libImportFolderBtn: 'مجلد سيت كامل (.SET)',
   libraryEmptyLine1: 'لا توجد أصوات محفوظة في المكتبة المحلية بعد.',
   libraryEmptyLine2Before: 'انتقل إلى ',
   libraryEmptyLine2Highlight: 'متصفح السيتات والملفات',
@@ -787,6 +793,7 @@ const EN: Translations = {
   otaUpdateFailed: 'Failed to update the app. Check your internet connection and retry.',
   otaCacheUnavailable: 'In-app update cache is unavailable on this WebView.',
   otaRetryBtn: 'Retry',
+  updateDismissBtn: 'Dismiss / Later',
   closeBtn: 'Close',
   updateOfflineMsg: 'No internet connection. The app is running in offline live mode.',
   updateLatestToast: 'You are using the latest version of the app.',
@@ -893,7 +900,9 @@ const EN: Translations = {
 
   libraryTitle: 'Saved Live Library',
   exportPackBtn: 'Export Set',
-  importPackBtn: 'Import Set',
+  importPackBtn: 'Import .jzpack',
+  libImportFilesBtn: 'Sound Files / ZIP',
+  libImportFolderBtn: 'Full Folder (.SET)',
   libraryEmptyLine1: 'No sounds are saved in your local library yet.',
   libraryEmptyLine2Before: 'Open ',
   libraryEmptyLine2Highlight: 'Sets & Files Browser',

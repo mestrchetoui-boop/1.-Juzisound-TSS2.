@@ -54,6 +54,7 @@ interface SetBrowserPanelProps {
   onLoadLiveSamples: (entries: LazyArchiveEntry[], name: string) => Promise<void>;
   onSaveSamples: (entries: LazyArchiveEntry[], name: string) => Promise<void>;
   busyMessage: string | null;
+  pendingFiles?: { id: number; files: File[] } | null;
 }
 
 type BrowserTab = 'programs' | 'combis' | 'perform' | 'kbdset' | 'setlists' | 'kmp' | 'sf2' | 'samples';
@@ -76,10 +77,12 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   onLoadLiveSamples,
   onSaveSamples,
   busyMessage,
+  pendingFiles = null,
 }) => {
   const { t, isRtl } = useI18n();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const lastPendingIdRef = useRef<number | null>(null);
 
   useEffect(() => {
     const fileEl = fileInputRef.current;
@@ -135,7 +138,15 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
     [allPcgItems]
   );
   const sampleEntries = useMemo(
-    () => entries.filter((e) => e.ext === '.wav' || e.ext === '.ksf' || e.ext === '.pcm'),
+    () =>
+      entries.filter(
+        (e) =>
+          e.ext === '.wav' ||
+          e.ext === '.ksf' ||
+          e.ext === '.pcm' ||
+          e.ext === '.mp3' ||
+          e.ext === '.sty'
+      ),
     [entries]
   );
 
@@ -163,7 +174,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       const kscFiles = indexed.filter((e) => e.ext === '.ksc');
       const pcgFiles = indexed.filter((e) => e.ext === '.pcg');
       const prfFiles = indexed.filter((e) => e.ext === '.prf');
-      const kstFiles = indexed.filter((e) => e.ext === '.kst');
+      const kstFiles = indexed.filter((e) => e.ext === '.kst' || e.ext === '.kbd');
       const kmpFiles = indexed.filter((e) => e.ext === '.kmp');
 
       for (let i = 0; i < kscFiles.length; i++) {
@@ -327,6 +338,15 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       (files.length === 1 ? files[0].name : t.filesCountLabel(files.length));
     await ingestEntries(label, totalSize, indexed);
   };
+
+  // Ingest files/folders dispatched directly from the Library screen
+  useEffect(() => {
+    if (!pendingFiles || pendingFiles.files.length === 0) return;
+    if (lastPendingIdRef.current === pendingFiles.id) return;
+    lastPendingIdRef.current = pendingFiles.id;
+    void handleFiles(pendingFiles.files);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingFiles]);
 
   const handleOpenFolderClick = async () => {
     setError(null);
@@ -737,7 +757,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                     : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
                 }`}
               >
-                WAV/KSF/PCM ({sampleEntries.length})
+                WAV/KSF/MP3/PCM ({sampleEntries.length})
               </button>
             )}
           </div>

@@ -47,8 +47,12 @@ jobs:
           echo "NEW_VER=$NEW_VER" >> "$GITHUB_ENV"
           echo "Building version: $NEW_VER"
 
-      - name: Install web dependencies & build offline bundle
+      - name: Sync APP_VERSION & build offline web bundle
         run: |
+          if [ -f src/App.tsx ]; then
+            sed -i "s/const APP_VERSION = '[^']*';/const APP_VERSION = '${NEW_VER}';/" src/App.tsx
+            grep -n "const APP_VERSION =" src/App.tsx || true
+          fi
           npm install --legacy-peer-deps
           npm run build
 
@@ -94,8 +98,8 @@ jobs:
           fi
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
-            sed -i "s/versionCode [0-9]*/versionCode ${{ github.run_number }}/" "$GRADLE_FILE"
-            sed -i "s/versionName \"[^\"]*\"/versionName \"${NEW_VER}\"/" "$GRADLE_FILE"
+            sed -i -E "s/versionCode[[:space:]]*=*[[:space:]]*[0-9]+/versionCode ${{ github.run_number }}/" "$GRADLE_FILE"
+            sed -i -E "s/versionName[[:space:]]*=*[[:space:]]*\"[^\"]*\"/versionName \"${NEW_VER}\"/" "$GRADLE_FILE"
             if ! grep -q 'androidx.documentfile:documentfile' "$GRADLE_FILE"; then
               sed -i 's/dependencies {/dependencies {\n    implementation "androidx.documentfile:documentfile:1.0.1"/' "$GRADLE_FILE"
             fi

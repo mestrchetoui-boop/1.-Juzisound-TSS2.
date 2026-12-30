@@ -72,10 +72,12 @@ import type { Sf2LazyIndex } from './engine/sf2Parser';
 import {
   APK_DOWNLOAD_URL,
   clearWebCachesAndReload,
-  compareSemver,
   fetchRemoteVersionInfo,
   getEffectiveAppVersion,
   isNativeAndroidApp,
+  isUpdateAvailableForCheck,
+  purgeStaleCachesOnAppUpgrade,
+  setDismissedVersion,
   triggerAndroidApkDownload,
   type OtaSyncProgress,
   type RemoteVersionInfo,
@@ -121,7 +123,7 @@ import { useI18n } from './i18n/translations';
 
 type WorkspaceView = 'live' | 'fx' | 'browser' | 'library';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.13';
 
 const PREF_SHOW_SCALE_KEY = 'juzisound_show_scale';
 const PREF_SHOW_KEYS_KEY = 'juzisound_show_keys';
@@ -206,6 +208,11 @@ export default function App() {
   const [otaProgress, setOtaProgress] = useState<OtaSyncProgress | null>(null);
   const [otaError, setOtaError] = useState<string | null>(null);
   const [otaDone, setOtaDone] = useState(false);
+  const [pendingBrowserImport, setPendingBrowserImport] = useState<{
+    id: number;
+    files: File[];
+  } | null>(null);
+  const pendingImportSeqRef = useRef(0);
   const effectiveVersion = getEffectiveAppVersion(APP_VERSION);
   const [renameTarget, setRenameTarget] = useState<SavedInstrument | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -1102,6 +1109,13 @@ export default function App() {
     }
   };
 
+  const handleImportFilesToBrowser = useCallback((files: File[]) => {
+    if (files.length === 0) return;
+    pendingImportSeqRef.current += 1;
+    setPendingBrowserImport({ id: pendingImportSeqRef.current, files });
+    setView('browser');
+  }, []);
+
   const handleCheckForUpdates = useCallback(async (silent = false) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       if (!silent) showToast(t.updateOfflineMsg, 'err');
@@ -1115,7 +1129,7 @@ export default function App() {
         return;
       }
 
-      if (compareSemver(data.version, effectiveVersion) > 0) {
+      if (isUpdateAvailableForCheck(data.version, effectiveVersion, silent)) {
         setOtaError(null);
         setOtaProgress(null);
         setOtaDone(false);
@@ -1132,10 +1146,20 @@ export default function App() {
     }
   }, [effectiveVersion, showToast, t]);
 
+  const handleDismissUpdateModal = useCallback(() => {
+    if (otaSyncing) return;
+    if (updateModal?.version) {
+      setDismissedVersion(updateModal.version);
+    }
+    setUpdateModal(null);
+  }, [otaSyncing, updateModal]);
+
   const handleStartInAppUpdate = useCallback(async () => {
     if (!updateModal || otaSyncing) return;
     setOtaError(null);
     setOtaDone(false);
+    // Persist this version immediately so the popup won't repeat on next launch
+    setDismissedVersion(updateModal.version);
 
     if (isNativeAndroidApp()) {
       try {
@@ -1169,12 +1193,20 @@ export default function App() {
     }
   }, [otaSyncing, showToast, t, updateModal]);
 
-  // Automatic silent OTA check when the app opens with internet access
+  // Force stale cache cleanup on APK upgrade & run silent OTA check once on mount
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void handleCheckForUpdates(true);
-    }, 1500);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    let timer: number | undefined;
+    void purgeStaleCachesOnAppUpgrade(APP_VERSION).then((reloading) => {
+      if (cancelled || reloading) return;
+      timer = window.setTimeout(() => {
+        void handleCheckForUpdates(true);
+      }, 1500);
+    });
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
     // Run once on mount only
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -3002,6 +3034,7 @@ export default function App() {
             onLoadLiveSamples={handleLoadLiveSamples}
             onSaveSamples={handleSaveSamples}
             busyMessage={busyMessage}
+            pendingFiles={pendingBrowserImport}
           />
         </div>
 
@@ -3019,6 +3052,7 @@ export default function App() {
             onSwapZoneEndianness={handleSwapZoneEndianness}
             onExportPack={handleExportSoundPack}
             onImportPack={handleImportSoundPack}
+            onImportFilesToBrowser={handleImportFilesToBrowser}
             onEditInstrument={(inst) => openVoiceInspector(inst, 'upper')}
             packBusy={packBusy}
           />
@@ -3099,9 +3133,7 @@ export default function App() {
       {updateModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => {
-            if (!otaSyncing) setUpdateModal(null);
-          }}
+          onClick={handleDismissUpdateModal}
         >
           <div
             className="w-full max-w-md rounded-xl border border-[#D4AF37] bg-gradient-to-b from-[#171510] to-[#09090B] p-5 text-[#F2EFE7] shadow-[0_16px_48px_rgba(0,0,0,0.92)] flex flex-col gap-4"
@@ -3118,7 +3150,7 @@ export default function App() {
               <button
                 type="button"
                 disabled={otaSyncing}
-                onClick={() => setUpdateModal(null)}
+                onClick={handleDismissUpdateModal}
                 aria-label={t.closeBtn}
                 className="p-1 text-[#9E947A] hover:text-[#F5D67A] disabled:opacity-40 cursor-pointer"
               >
@@ -3195,10 +3227,10 @@ export default function App() {
               <button
                 type="button"
                 disabled={otaSyncing}
-                onClick={() => setUpdateModal(null)}
-                className="h-10 px-4 rounded-lg border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-xs font-bold cursor-pointer"
+                onClick={handleDismissUpdateModal}
+                className="h-10 px-4 rounded-lg border border-[#3F404A] bg-[#121217] hover:border-[#D4AF37] disabled:opacity-40 text-[#E5E7EB] text-xs font-bold cursor-pointer whitespace-nowrap"
               >
-                {t.closeBtn}
+                {t.updateDismissBtn}
               </button>
             </div>
           </div>

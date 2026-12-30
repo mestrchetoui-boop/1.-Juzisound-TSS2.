@@ -7,6 +7,8 @@ export const APK_DOWNLOAD_URL =
   'https://github.com/mestrchetoui-boop/1.-Juzisound-TSS2./releases/latest/download/Korg-Yamaha-Pro-Latest.apk';
 export const LIVE_OTA_CACHE_NAME = 'juzisound-live-ota-v1';
 export const OTA_VERSION_STORAGE_KEY = 'juzisound_ota_installed_version';
+export const DISMISSED_VERSION_STORAGE_KEY = 'juzisound_dismissed_update_version';
+export const LAST_BOOT_VERSION_STORAGE_KEY = 'juzisound_last_boot_app_version';
 
 export interface RemoteVersionInfo {
   version: string;
@@ -114,6 +116,107 @@ export function getEffectiveAppVersion(bundleVersion: string): string {
     // ignore storage errors
   }
   return bundleVersion;
+}
+
+export function getDismissedVersion(): string | null {
+  try {
+    const v = window.localStorage.getItem(DISMISSED_VERSION_STORAGE_KEY);
+    return v && v.trim().length > 0 ? v.trim().replace(/^v/i, '') : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setDismissedVersion(version: string): void {
+  const clean = version.trim().replace(/^v/i, '');
+  if (!clean) return;
+  try {
+    const prev = getDismissedVersion();
+    if (!prev || compareSemver(clean, prev) >= 0) {
+      window.localStorage.setItem(DISMISSED_VERSION_STORAGE_KEY, clean);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Returns true only when remoteVersion is strictly newer than effectiveVersion
+ * AND (for silent auto-checks) strictly newer than dismissedVersion saved on this device.
+ */
+export function isUpdateAvailableForCheck(
+  remoteVersion: string,
+  effectiveVersion: string,
+  silent: boolean
+): boolean {
+  if (compareSemver(remoteVersion, effectiveVersion) <= 0) {
+    return false;
+  }
+  if (silent) {
+    const dismissed = getDismissedVersion();
+    if (dismissed && compareSemver(remoteVersion, dismissed) <= 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Forces Android / WebView / PWA to drop stale caches immediately when a newer APK
+ * is installed over an older one (without uninstalling), while NEVER touching IndexedDB.
+ */
+export async function purgeStaleCachesOnAppUpgrade(currentAppVersion: string): Promise<boolean> {
+  const cleanCurrent = currentAppVersion.trim().replace(/^v/i, '');
+  if (!cleanCurrent || typeof window === 'undefined') return false;
+
+  let lastBoot: string | null = null;
+  try {
+    lastBoot = window.localStorage.getItem(LAST_BOOT_VERSION_STORAGE_KEY);
+  } catch {
+    return false;
+  }
+
+  if (lastBoot === cleanCurrent) {
+    return false;
+  }
+
+  // Persist the new version BEFORE reloading so we never enter a reload loop
+  try {
+    window.localStorage.setItem(LAST_BOOT_VERSION_STORAGE_KEY, cleanCurrent);
+    const savedOta = window.localStorage.getItem(OTA_VERSION_STORAGE_KEY);
+    if (!savedOta || compareSemver(cleanCurrent, savedOta) >= 0) {
+      window.localStorage.setItem(OTA_VERSION_STORAGE_KEY, cleanCurrent);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  // Delete all Cache Storage entries (never touches IndexedDB "juzisound_tss2_db")
+  if (typeof caches !== 'undefined') {
+    try {
+      const names = await caches.keys();
+      await Promise.all(names.map((name) => caches.delete(name)));
+    } catch {
+      // ignore cache cleanup errors
+    }
+  }
+
+  // Unregister stale Service Workers so fresh APK / bundle assets serve immediately
+  if ('serviceWorker' in navigator) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((reg) => reg.unregister().catch(() => {})));
+    } catch {
+      // ignore SW errors
+    }
+  }
+
+  // Only force-reload when upgrading over a previously installed version (not brand-new first boot)
+  if (lastBoot && lastBoot.trim().length > 0) {
+    window.location.reload();
+    return true;
+  }
+  return false;
 }
 
 function normalizeBaseUrl(raw?: string): string {
