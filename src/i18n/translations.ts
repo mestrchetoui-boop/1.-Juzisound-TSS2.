@@ -273,6 +273,66 @@ export interface Translations {
   toastIconReset: string;
   toastIconDownloaded: string;
   toastIconFailed: string;
+
+  // Voice Inspector & DSP Editor Modal
+  viTitle: string;
+  viRoleUpper: string;
+  viRoleLayer: string;
+  viRoleLower: string;
+  viTabVolumePan: string;
+  viTabFxSend: string;
+  viTabEqGain: string;
+  viTabTuning: string;
+  viTabMasterFx: string;
+  viTabEasyEdit: string;
+  viVolumeFader: string;
+  viGainBoost: string;
+  viGainBoostNote: string;
+  viPan: string;
+  viDry: string;
+  viPlay: string;
+  viMute: string;
+  viMaster1: string;
+  viMaster1Sub: string;
+  viMaster2: string;
+  viMaster2Sub: string;
+  viMaster3: string;
+  viMaster3Sub: string;
+  viHiGain: string;
+  viMidGain: string;
+  viLowGain: string;
+  viPbSens: string;
+  viPbSensLowerHint: string;
+  viOctTranspose: string;
+  viDetune: string;
+  viMfxTitle: string;
+  viMfx1Name: string;
+  viMfx2Name: string;
+  viMfx3Name: string;
+  viWetDry: string;
+  viDelayTime: string;
+  viFeedback: string;
+  viToMfx1: string;
+  viOn: string;
+  viOff: string;
+  viAttack: string;
+  viDecay: string;
+  viRelease: string;
+  viCutoff: string;
+  viReson: string;
+  viLfoDpt: string;
+  viLfoSpd: string;
+  viLfoDel: string;
+  viPortamento: string;
+  viTime: string;
+  viResetTrack: string;
+  viResetAllTracks: string;
+  viTrackResetToast: (name: string) => string;
+  viAllTracksResetToast: string;
+  viAutoSavedBadge: string;
+  viInspectorBtnTitle: string;
+  viEditLowerBtnTitle: string;
+  viEditLayerBtnTitle: string;
 }
 
 const AR: Translations = {
@@ -545,6 +605,65 @@ const AR: Translations = {
   toastIconReset: 'تمت استعادة أيقونة الكرونوس الافتراضية.',
   toastIconDownloaded: 'تم تجهيز وتحميل ملف app-icon.png بمقاس 1024×1024.',
   toastIconFailed: 'تعذرت قراءة ملف الصورة.',
+
+  viTitle: 'محرر الصوت والمؤثرات الاحترافي',
+  viRoleUpper: 'يمين UPPER',
+  viRoleLayer: 'طبقة LAYER',
+  viRoleLower: 'أرضية LOWER',
+  viTabVolumePan: 'Volume/Pan',
+  viTabFxSend: 'FX Send',
+  viTabEqGain: 'EQ Gain',
+  viTabTuning: 'Tuning',
+  viTabMasterFx: 'Master FX',
+  viTabEasyEdit: 'Easy Edit',
+  viVolumeFader: 'مستوى الصوت (Volume)',
+  viGainBoost: 'تضخيم نقي (Gain Boost)',
+  viGainBoostNote: 'محمي بمحدّد ذكي (Limiter) حتى 250% بدون تشويش.',
+  viPan: 'Pan',
+  viDry: 'Dry (خام)',
+  viPlay: 'Play',
+  viMute: 'Mute',
+  viMaster1: 'Master 1',
+  viMaster1Sub: 'صدى SmoothHall',
+  viMaster2: 'Master 2',
+  viMaster2Sub: 'ديلاي ستيريو',
+  viMaster3: 'Master 3',
+  viMaster3Sub: 'كورس / توسيع',
+  viHiGain: 'Hi Gain [dB]',
+  viMidGain: 'Mid Gain [dB]',
+  viLowGain: 'Low Gain [dB]',
+  viPbSens: 'PB Sensitivity',
+  viPbSensLowerHint: 'الافتراضي 0 لحماية الأرضية من البتش بند',
+  viOctTranspose: 'Oct.Transpose',
+  viDetune: 'Detune',
+  viMfxTitle: 'MASTER FX RACK',
+  viMfx1Name: 'Reverb SmoothHall',
+  viMfx2Name: 'St. Dynamic Delay',
+  viMfx3Name: 'Stereo Chorus / Enhancer',
+  viWetDry: 'W / D',
+  viDelayTime: 'الزمن',
+  viFeedback: 'التكرار',
+  viToMfx1: 'إلى MFX1',
+  viOn: 'On',
+  viOff: 'Off',
+  viAttack: 'Attack',
+  viDecay: 'Decay',
+  viRelease: 'Release',
+  viCutoff: 'Cutoff',
+  viReson: 'Reson.',
+  viLfoDpt: 'Lfo Dpt',
+  viLfoSpd: 'Lfo Spd',
+  viLfoDel: 'Lfo Del',
+  viPortamento: 'Portamento',
+  viTime: 'Time',
+  viResetTrack: 'Reset Track',
+  viResetAllTracks: 'Reset All',
+  viTrackResetToast: (name) => `تمت إعادة ضبط إعدادات «${name}»`,
+  viAllTracksResetToast: 'تمت إعادة ضبط جميع الخانات للوضع الافتراضي',
+  viAutoSavedBadge: 'حفظ تلقائي لكل خانة',
+  viInspectorBtnTitle: 'تعديل الصوت والمؤثرات (Voice Inspector)',
+  viEditLowerBtnTitle: 'تعديل صوت الأرضية (Lower)',
+  viEditLayerBtnTitle: 'تعديل صوت الطبقة الثانية (Layer)',
 };
 
 const EN: Translations = {
@@ -817,6 +936,65 @@ const EN: Translations = {
   toastIconReset: 'Default Kronos app icon restored.',
   toastIconDownloaded: 'Downloaded app-icon.png at 1024×1024.',
   toastIconFailed: 'Could not read image file.',
+
+  viTitle: 'Voice Inspector & DSP Editor',
+  viRoleUpper: 'UPPER',
+  viRoleLayer: 'LAYER',
+  viRoleLower: 'LOWER',
+  viTabVolumePan: 'Volume/Pan',
+  viTabFxSend: 'FX Send',
+  viTabEqGain: 'EQ Gain',
+  viTabTuning: 'Tuning',
+  viTabMasterFx: 'Master FX',
+  viTabEasyEdit: 'Easy Edit',
+  viVolumeFader: 'Volume Fader',
+  viGainBoost: 'Clean Gain Boost',
+  viGainBoostNote: 'Protected by a safety limiter up to 250% with zero clipping.',
+  viPan: 'Pan',
+  viDry: 'Dry',
+  viPlay: 'Play',
+  viMute: 'Mute',
+  viMaster1: 'Master 1',
+  viMaster1Sub: 'SmoothHall Rev',
+  viMaster2: 'Master 2',
+  viMaster2Sub: 'Dynamic Delay',
+  viMaster3: 'Master 3',
+  viMaster3Sub: 'Chorus / Wide',
+  viHiGain: 'Hi Gain [dB]',
+  viMidGain: 'Mid Gain [dB]',
+  viLowGain: 'Low Gain [dB]',
+  viPbSens: 'PB Sensitivity',
+  viPbSensLowerHint: 'Default 0 protects Lower/Pad from Pitch Bend',
+  viOctTranspose: 'Oct.Transpose',
+  viDetune: 'Detune',
+  viMfxTitle: 'MASTER FX RACK',
+  viMfx1Name: 'Reverb SmoothHall',
+  viMfx2Name: 'St. Dynamic Delay',
+  viMfx3Name: 'Stereo Chorus / Enhancer',
+  viWetDry: 'W / D',
+  viDelayTime: 'Time',
+  viFeedback: 'Feedback',
+  viToMfx1: 'to MFX1',
+  viOn: 'On',
+  viOff: 'Off',
+  viAttack: 'Attack',
+  viDecay: 'Decay',
+  viRelease: 'Release',
+  viCutoff: 'Cutoff',
+  viReson: 'Reson.',
+  viLfoDpt: 'Lfo Dpt',
+  viLfoSpd: 'Lfo Spd',
+  viLfoDel: 'Lfo Del',
+  viPortamento: 'Portamento',
+  viTime: 'Time',
+  viResetTrack: 'Reset Track',
+  viResetAllTracks: 'Reset All',
+  viTrackResetToast: (name) => `Reset DSP settings for "${name}"`,
+  viAllTracksResetToast: 'All track DSP settings reset to defaults',
+  viAutoSavedBadge: 'Auto-saved per slot',
+  viInspectorBtnTitle: 'Edit Voice & DSP (Voice Inspector)',
+  viEditLowerBtnTitle: 'Edit Lower Sound DSP',
+  viEditLayerBtnTitle: 'Edit Layer Sound DSP',
 };
 
 interface LanguageContextValue {

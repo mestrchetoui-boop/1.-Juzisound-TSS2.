@@ -34,6 +34,7 @@ export class MidiManager {
   private nativeMidiHandler: ((ev: Event) => void) | null = null;
   private nativeDevicesHandler: ((ev: Event) => void) | null = null;
   private reconnectHandler: (() => void) | null = null;
+  private inSysex = false;
 
   constructor(handlers: MidiHandlers) {
     this.handlers = handlers;
@@ -236,7 +237,36 @@ export class MidiManager {
 
   public handleRawBytes(data: ArrayLike<number>): void {
     if (!data || data.length === 0) return;
-    const status = data[0] & 0xf0;
+    const first = data[0] & 0xff;
+
+    // Explicitly ignore all incoming external SysEx messages (0xF0 ... 0xF7),
+    // including Universal Real-Time/Non-Real-Time Scale Tuning (0x7F/0x7E ... 0x08)
+    // and Korg/Yamaha scale SysEx so internal Tashreeq tuning stays authoritative.
+    if (first === 0xf0) {
+      this.inSysex = true;
+      for (let i = 1; i < data.length; i++) {
+        if ((data[i] & 0xff) === 0xf7) {
+          this.inSysex = false;
+          break;
+        }
+      }
+      return;
+    }
+    if (this.inSysex) {
+      for (let i = 0; i < data.length; i++) {
+        if ((data[i] & 0xff) === 0xf7) {
+          this.inSysex = false;
+          break;
+        }
+      }
+      return;
+    }
+    if (first >= 0xf1) {
+      // Ignore system common / SysEx end / realtime tuning bytes
+      return;
+    }
+
+    const status = first & 0xf0;
     const d1 = data[1] ?? 0;
     const d2 = data[2] ?? 0;
 

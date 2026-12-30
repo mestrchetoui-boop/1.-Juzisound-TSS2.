@@ -103,7 +103,20 @@ import { formatKronosBankSlot, QuickKeypad } from './components/QuickKeypad';
 import { SetBrowserPanel } from './components/SetBrowserPanel';
 import { BleMidiModal } from './components/BleMidiModal';
 import { VolumeHudOverlay, type VolumeHudChannel } from './components/VolumeHudOverlay';
+import { VoiceInspectorModal } from './components/VoiceInspectorModal';
 import { VUMeterCanvas } from './components/VUMeterCanvas';
+import {
+  getDefaultMasterFx,
+  getDefaultSlotDsp,
+  loadAllSlotDsp,
+  loadMasterFx,
+  makeSlotDspKey,
+  saveAllSlotDsp,
+  saveMasterFx,
+  type MasterFxSettings,
+  type SlotDspSettings,
+  type VoiceRole,
+} from './types/voiceDsp';
 import { useI18n } from './i18n/translations';
 
 type WorkspaceView = 'live' | 'fx' | 'browser' | 'library';
@@ -197,6 +210,14 @@ export default function App() {
   const [renameTarget, setRenameTarget] = useState<SavedInstrument | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameError, setRenameError] = useState<string | null>(null);
+
+  // Per-slot Voice Inspector & DSP Editor state (auto-saved per slot in localStorage)
+  const [slotDspMap, setSlotDspMap] = useState<Record<string, SlotDspSettings>>(() => loadAllSlotDsp());
+  const [masterFx, setMasterFx] = useState<MasterFxSettings>(() => loadMasterFx());
+  const [inspectorTarget, setInspectorTarget] = useState<{
+    role: VoiceRole;
+    instrument: SavedInstrument;
+  } | null>(null);
 
   const [telemetry, setTelemetry] = useState<VoiceTelemetry>(() => engine.getTelemetry());
   const [midiState, setMidiState] = useState<MidiState>({
@@ -709,6 +730,31 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Push persisted Master FX Rack settings live to the audio engine
+  useEffect(() => {
+    engine.setMasterFx(masterFx);
+    saveMasterFx(masterFx);
+  }, [engine, masterFx]);
+
+  // Push per-slot DSP configs live whenever Upper / Layer / Lower instrument or DSP map changes
+  useEffect(() => {
+    const getCfg = (role: VoiceRole, id?: string | null): SlotDspSettings => {
+      if (!id) return getDefaultSlotDsp(role);
+      const key = makeSlotDspKey(role, id);
+      return slotDspMap[key] ?? getDefaultSlotDsp(role);
+    };
+    engine.setSlotDsp('upper', getCfg('upper', activeInstrumentId ?? loadedInstrument?.instrument.id));
+    engine.setSlotDsp('layer', getCfg('layer', settings.layerInstrumentId));
+    engine.setSlotDsp('lower', getCfg('lower', settings.lowerInstrumentId));
+  }, [
+    activeInstrumentId,
+    engine,
+    loadedInstrument?.instrument.id,
+    settings.layerInstrumentId,
+    settings.lowerInstrumentId,
+    slotDspMap,
+  ]);
+
   useEffect(() => {
     const downSet = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -926,6 +972,98 @@ export default function App() {
     setRenameDraft(inst.name);
     setRenameError(null);
   }, []);
+
+  const openVoiceInspector = useCallback((inst: SavedInstrument, role: VoiceRole = 'upper') => {
+    setInspectorTarget({ role, instrument: inst });
+  }, []);
+
+  const handleChangeInspectorSlotDsp = useCallback(
+    (partial: Partial<SlotDspSettings>) => {
+      if (!inspectorTarget) return;
+      const { role, instrument } = inspectorTarget;
+      const key = makeSlotDspKey(role, instrument.id);
+      setSlotDspMap((prev) => {
+        const current = prev[key] ?? getDefaultSlotDsp(role);
+        const updated = { ...current, ...partial };
+        const nextMap = { ...prev, [key]: updated };
+        saveAllSlotDsp(nextMap);
+        // Apply immediately if this slot is currently active in the engine
+        const isCurrentRole =
+          (role === 'upper' && (activeInstrumentId === instrument.id || loadedInstrumentRef.current?.instrument.id === instrument.id)) ||
+          (role === 'layer' && settingsRef.current.layerInstrumentId === instrument.id) ||
+          (role === 'lower' && settingsRef.current.lowerInstrumentId === instrument.id);
+        if (isCurrentRole) {
+          engine.setSlotDsp(role, updated);
+        }
+        return nextMap;
+      });
+    },
+    [activeInstrumentId, engine, inspectorTarget]
+  );
+
+  const handleChangeMasterFx = useCallback(
+    (partial: Partial<MasterFxSettings>) => {
+      setMasterFx((prev) => {
+        const next = { ...prev, ...partial };
+        engine.setMasterFx(next);
+        saveMasterFx(next);
+        return next;
+      });
+    },
+    [engine]
+  );
+
+  const handleResetInspectorTrack = useCallback(() => {
+    if (!inspectorTarget) return;
+    const { role, instrument } = inspectorTarget;
+    const key = makeSlotDspKey(role, instrument.id);
+    const fresh = getDefaultSlotDsp(role);
+    setSlotDspMap((prev) => {
+      const nextMap = { ...prev, [key]: fresh };
+      saveAllSlotDsp(nextMap);
+      return nextMap;
+    });
+    const isCurrentRole =
+      (role === 'upper' && (activeInstrumentId === instrument.id || loadedInstrumentRef.current?.instrument.id === instrument.id)) ||
+      (role === 'layer' && settingsRef.current.layerInstrumentId === instrument.id) ||
+      (role === 'lower' && settingsRef.current.lowerInstrumentId === instrument.id);
+    if (isCurrentRole) engine.setSlotDsp(role, fresh);
+    showToast(t.viTrackResetToast(instrument.name));
+  }, [activeInstrumentId, engine, inspectorTarget, showToast, t]);
+
+  const handleResetAllTracks = useCallback(() => {
+    setSlotDspMap({});
+    saveAllSlotDsp({});
+    engine.setSlotDsp('upper', getDefaultSlotDsp('upper'));
+    engine.setSlotDsp('layer', getDefaultSlotDsp('layer'));
+    engine.setSlotDsp('lower', getDefaultSlotDsp('lower'));
+    const defaultMfx = getDefaultMasterFx();
+    setMasterFx(defaultMfx);
+    engine.setMasterFx(defaultMfx);
+    saveMasterFx(defaultMfx);
+    showToast(t.viAllTracksResetToast);
+  }, [engine, showToast, t]);
+
+  const handleInlineRenameInstrument = useCallback(
+    async (inst: SavedInstrument, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      const updated: SavedInstrument = { ...inst, name: trimmed };
+      if (isPreviewMode && loadedInstrument?.instrument.id === inst.id) {
+        const nextLoaded: LoadedInstrument = { ...loadedInstrument, instrument: updated };
+        setLoadedInstrument(nextLoaded);
+        engine.setLoadedInstrument(nextLoaded);
+      } else {
+        await handleUpdateInstrument(updated);
+      }
+      setInspectorTarget((prev) =>
+        prev && prev.instrument.id === inst.id ? { ...prev, instrument: updated } : prev
+      );
+      showToast(t.renameSoundSavedToast(trimmed));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [engine, isPreviewMode, loadedInstrument, showToast, t]
+  );
 
   const handleSaveRename = async () => {
     if (!renameTarget) return;
@@ -1502,10 +1640,10 @@ export default function App() {
             {activeInst && (
               <button
                 type="button"
-                onClick={() => openRenameModal(activeInst)}
-                title={t.renameSoundBtn}
-                aria-label={t.renameSoundBtn}
-                className="w-6 h-6 rounded flex items-center justify-center border border-[#5D491F] bg-[#1A1508] hover:border-[#F5D67A] text-[#F5D67A] shrink-0 cursor-pointer transition-colors"
+                onClick={() => openVoiceInspector(activeInst, 'upper')}
+                title={t.viInspectorBtnTitle}
+                aria-label={t.viInspectorBtnTitle}
+                className="w-6 h-6 rounded flex items-center justify-center border border-[#7D6324] bg-[#1A1508] hover:border-[#FDE047] hover:bg-[#D4AF37] hover:text-[#090704] text-[#FEF08A] shrink-0 cursor-pointer transition-colors"
               >
                 <Pencil className="w-3 h-3" />
               </button>
@@ -1777,7 +1915,7 @@ export default function App() {
               onResetTashreeq={handleResetTashreeq}
               onSelectInstrument={(id) => void selectSavedInstrument(id)}
               onSetSlotColor={(inst, color) => void handleSetSlotColor(inst, color)}
-              onRenameInstrument={openRenameModal}
+              onEditInstrument={(inst) => openVoiceInspector(inst, 'upper')}
             />
 
             {/* Bottom Keyboard Dock (hidden when showKeys is false or all bars are hidden so 4x4 grid fills 100% height!) */}
@@ -2039,6 +2177,20 @@ export default function App() {
                             </option>
                           ))}
                       </select>
+                      {settings.lowerInstrumentId && (() => {
+                        const lowerInst = instruments.find((i) => i.id === settings.lowerInstrumentId);
+                        return lowerInst ? (
+                          <button
+                            type="button"
+                            onClick={() => openVoiceInspector(lowerInst, 'lower')}
+                            title={t.viEditLowerBtnTitle}
+                            aria-label={t.viEditLowerBtnTitle}
+                            className="h-6 w-6 rounded border border-[#22D3EE]/70 bg-[#0A2933] hover:bg-[#06B6D4] hover:text-[#041319] text-[#67E8F9] flex items-center justify-center shrink-0 cursor-pointer"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        ) : null;
+                      })()}
 
                       <div className="flex items-center gap-1 bg-[#071117] border border-[#1E6078] rounded px-1.5 py-0.5" dir="ltr">
                         <span className="text-[10px] text-[#67E8F9] font-bold">{t.splitPointLabel}</span>
@@ -2523,21 +2675,37 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
                 <label className="md:col-span-5 flex flex-col gap-1 text-xs">
                   <span className="text-[#A5F3FC] font-bold">{t.lowerSoundLabel}</span>
-                  <select
-                    aria-label={t.lowerSoundLabel}
-                    value={settings.lowerInstrumentId || ''}
-                    onChange={(e) => void handleSelectLowerInstrument(e.target.value || null)}
-                    className="bg-[#071117] border border-[#1E6078] rounded-md px-3 py-2 text-xs sm:text-sm font-bold text-[#ECFEFF] focus:outline-none focus:border-[#22D3EE]"
-                  >
-                    <option value="">{t.lowerSoundNone}</option>
-                    {instruments
-                      .filter((i) => i.id !== activeInstrumentId)
-                      .map((i) => (
-                        <option key={i.id} value={i.id}>
-                          {formatKronosBankSlot(i.programNumber)} — {i.name}
-                        </option>
-                      ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={t.lowerSoundLabel}
+                      value={settings.lowerInstrumentId || ''}
+                      onChange={(e) => void handleSelectLowerInstrument(e.target.value || null)}
+                      className="flex-1 min-w-0 bg-[#071117] border border-[#1E6078] rounded-md px-3 py-2 text-xs sm:text-sm font-bold text-[#ECFEFF] focus:outline-none focus:border-[#22D3EE]"
+                    >
+                      <option value="">{t.lowerSoundNone}</option>
+                      {instruments
+                        .filter((i) => i.id !== activeInstrumentId)
+                        .map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {formatKronosBankSlot(i.programNumber)} — {i.name}
+                          </option>
+                        ))}
+                    </select>
+                    {settings.lowerInstrumentId && (() => {
+                      const lowerInst = instruments.find((i) => i.id === settings.lowerInstrumentId);
+                      return lowerInst ? (
+                        <button
+                          type="button"
+                          onClick={() => openVoiceInspector(lowerInst, 'lower')}
+                          title={t.viEditLowerBtnTitle}
+                          aria-label={t.viEditLowerBtnTitle}
+                          className="h-9 w-9 rounded-md border border-[#22D3EE]/80 bg-[#0A2933] hover:bg-[#06B6D4] hover:text-[#041319] text-[#67E8F9] flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      ) : null;
+                    })()}
+                  </div>
                 </label>
 
                 <label className="md:col-span-2 flex flex-col gap-1 text-xs">
@@ -2616,21 +2784,37 @@ export default function App() {
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
                 <label className="md:col-span-7 flex flex-col gap-1 text-xs">
                   <span className="text-[#CFC6A8] font-bold">{t.secondarySound}</span>
-                  <select
-                    aria-label={t.secondarySound}
-                    value={settings.layerInstrumentId || ''}
-                    onChange={(e) => void handleSelectLayerInstrument(e.target.value || null)}
-                    className="bg-[#09090C] border border-[#382F1C] rounded-md px-3 py-2 text-xs sm:text-sm font-bold text-[#F5E6B8] focus:outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="">{t.secondarySoundNone}</option>
-                    {instruments
-                      .filter((i) => i.id !== activeInstrumentId)
-                      .map((i) => (
-                        <option key={i.id} value={i.id}>
-                          {formatKronosBankSlot(i.programNumber)} — {i.name}
-                        </option>
-                      ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={t.secondarySound}
+                      value={settings.layerInstrumentId || ''}
+                      onChange={(e) => void handleSelectLayerInstrument(e.target.value || null)}
+                      className="flex-1 min-w-0 bg-[#09090C] border border-[#382F1C] rounded-md px-3 py-2 text-xs sm:text-sm font-bold text-[#F5E6B8] focus:outline-none focus:border-[#D4AF37]"
+                    >
+                      <option value="">{t.secondarySoundNone}</option>
+                      {instruments
+                        .filter((i) => i.id !== activeInstrumentId)
+                        .map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {formatKronosBankSlot(i.programNumber)} — {i.name}
+                          </option>
+                        ))}
+                    </select>
+                    {settings.layerInstrumentId && (() => {
+                      const layerInst = instruments.find((i) => i.id === settings.layerInstrumentId);
+                      return layerInst ? (
+                        <button
+                          type="button"
+                          onClick={() => openVoiceInspector(layerInst, 'layer')}
+                          title={t.viEditLayerBtnTitle}
+                          aria-label={t.viEditLayerBtnTitle}
+                          className="h-9 w-9 rounded-md border border-[#F59E0B]/80 bg-[#2A1907] hover:bg-[#F59E0B] hover:text-[#090704] text-[#FDBA74] flex items-center justify-center shrink-0 cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      ) : null;
+                    })()}
+                  </div>
                 </label>
 
                 <label className="md:col-span-5 flex flex-col gap-1.5 text-xs">
@@ -2835,7 +3019,7 @@ export default function App() {
             onSwapZoneEndianness={handleSwapZoneEndianness}
             onExportPack={handleExportSoundPack}
             onImportPack={handleImportSoundPack}
-            onRenameInstrument={openRenameModal}
+            onEditInstrument={(inst) => openVoiceInspector(inst, 'upper')}
             packBusy={packBusy}
           />
         )}
@@ -3040,6 +3224,35 @@ export default function App() {
         onChangeUpper={handleChangeUpperVolume}
         onChangeLower={handleChangeLowerVolume}
         onClose={() => setVolumeHudChannel(null)}
+      />
+
+      <VoiceInspectorModal
+        open={Boolean(inspectorTarget)}
+        instrument={inspectorTarget?.instrument ?? null}
+        role={inspectorTarget?.role ?? 'upper'}
+        slotDsp={
+          inspectorTarget
+            ? slotDspMap[makeSlotDspKey(inspectorTarget.role, inspectorTarget.instrument.id)] ??
+              getDefaultSlotDsp(inspectorTarget.role)
+            : getDefaultSlotDsp('upper')
+        }
+        masterFx={masterFx}
+        availableRoles={{
+          upper: activeInst ?? undefined,
+          layer: settings.layerInstrumentId
+            ? instruments.find((i) => i.id === settings.layerInstrumentId)
+            : undefined,
+          lower: settings.lowerInstrumentId
+            ? instruments.find((i) => i.id === settings.lowerInstrumentId)
+            : undefined,
+        }}
+        onSwitchRole={(r, inst) => setInspectorTarget({ role: r, instrument: inst })}
+        onChangeSlotDsp={handleChangeInspectorSlotDsp}
+        onChangeMasterFx={handleChangeMasterFx}
+        onResetTrack={handleResetInspectorTrack}
+        onResetAllTracks={handleResetAllTracks}
+        onRenameInstrument={(inst, newName) => void handleInlineRenameInstrument(inst, newName)}
+        onClose={() => setInspectorTarget(null)}
       />
 
       <OfflineBadge />

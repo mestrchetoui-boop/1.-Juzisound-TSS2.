@@ -124,7 +124,7 @@ interface QuickKeypadProps {
   onResetTashreeq: () => void;
   onSelectInstrument: (id: string) => void;
   onSetSlotColor: (inst: SavedInstrument, color: KronosSlotColor) => void;
-  onRenameInstrument: (inst: SavedInstrument) => void;
+  onEditInstrument: (inst: SavedInstrument) => void;
 }
 
 /**
@@ -144,7 +144,7 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
   onResetTashreeq,
   onSelectInstrument,
   onSetSlotColor,
-  onRenameInstrument,
+  onEditInstrument,
 }) => {
   const { t, isRtl } = useI18n();
   const [bankIndex, setBankIndex] = useState(0);
@@ -372,18 +372,18 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
                   </span>
                 </button>
 
-                {/* Tiny Per-Slot Rename & Color Picker Triggers */}
+                {/* Per-Slot Voice Inspector (Pencil) & Color Picker Triggers */}
                 <div className="absolute top-1 right-1.5 z-20 flex items-center gap-1">
                   <button
                     type="button"
-                    aria-label={t.renameSoundBtn}
-                    title={t.renameSoundBtn}
+                    aria-label={t.viInspectorBtnTitle}
+                    title={t.viInspectorBtnTitle}
                     onClick={(e) => {
                       e.stopPropagation();
                       setPaletteSlot(null);
-                      onRenameInstrument(inst);
+                      onEditInstrument(inst);
                     }}
-                    className="w-5 h-5 rounded flex items-center justify-center bg-black/35 hover:bg-black/70 border border-white/30 text-white/90 cursor-pointer transition-colors"
+                    className="w-5 h-5 rounded flex items-center justify-center bg-black/45 hover:bg-[#D4AF37] hover:text-[#090704] border border-[#FDE047]/60 text-[#FEF08A] cursor-pointer transition-colors"
                   >
                     <Pencil className="w-2.5 h-2.5" />
                   </button>

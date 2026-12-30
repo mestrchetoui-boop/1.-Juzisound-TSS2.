@@ -4,16 +4,38 @@ import type {
   VoiceTelemetry,
   ZoneMetadata,
 } from '../types/sampler';
+import {
+  getDefaultMasterFx,
+  getDefaultSlotDsp,
+  type MasterFxSettings,
+  type SlotDspSettings,
+  type VoiceRole,
+} from '../types/voiceDsp';
 import { midiToFrequencyHz, midiToNoteName } from './maqamat';
 
 const MAX_POLYPHONY = 4;
 
+interface ChannelStrip {
+  input: GainNode;
+  gain: GainNode;
+  pan: StereoPannerNode;
+  eqLow: BiquadFilterNode;
+  eqMid: BiquadFilterNode;
+  eqHigh: BiquadFilterNode;
+  dryTap: GainNode;
+  send1: GainNode; // Master FX 1 (Reverb SmoothHall)
+  send2: GainNode; // Master FX 2 (St. Dynamic Delay)
+  send3: GainNode; // Master FX 3 (Stereo Chorus / Enhancer)
+}
+
 interface ActiveVoice {
+  role: VoiceRole;
   source: AudioBufferSourceNode;
   filter: BiquadFilterNode;
   gain: GainNode;
   panner: StereoPannerNode;
   delayedVibratoGain: GainNode;
+  lfoSourceNode: AudioBufferSourceNode;
   zone: ZoneMetadata;
   midiNote: number;
   rawNote: number;
@@ -54,19 +76,30 @@ function createControlSineBuffer(ctx: AudioContext, rateHz: number): AudioBuffer
  */
 export class JuzisoundAudioEngine {
   private ctx: AudioContext | null = null;
-  private voiceBus: GainNode | null = null;
-  private eqLow: BiquadFilterNode | null = null;
-  private eqMid: BiquadFilterNode | null = null;
-  private eqHigh: BiquadFilterNode | null = null;
-  private dryGain: GainNode | null = null;
-  private chorusWetGain: GainNode | null = null;
-  private chorusLfoSrc: AudioBufferSourceNode | null = null;
-  private wetGain: GainNode | null = null;
-  private reverbSend: GainNode | null = null;
+  private strips: Record<VoiceRole, ChannelStrip> | null = null;
+
+  // Master FX 1: Reverb SmoothHall
+  private mfx1Bus: GainNode | null = null;
+  private mfx1WetGain: GainNode | null = null;
   private reverbDelayL: DelayNode | null = null;
   private reverbDelayR: DelayNode | null = null;
   private reverbFeedbackL: GainNode | null = null;
   private reverbFeedbackR: GainNode | null = null;
+
+  // Master FX 2: St. Dynamic Delay
+  private mfx2Bus: GainNode | null = null;
+  private mfx2DelayL: DelayNode | null = null;
+  private mfx2DelayR: DelayNode | null = null;
+  private mfx2FeedbackL: GainNode | null = null;
+  private mfx2FeedbackR: GainNode | null = null;
+  private mfx2WetGain: GainNode | null = null;
+  private mfx2ToMfx1Gain: GainNode | null = null;
+
+  // Master FX 3: Stereo Chorus / Enhancer
+  private mfx3Bus: GainNode | null = null;
+  private chorusWetGain: GainNode | null = null;
+  private chorusLfoSrc: AudioBufferSourceNode | null = null;
+
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
@@ -75,6 +108,13 @@ export class JuzisoundAudioEngine {
   private keepAliveOsc: OscillatorNode | null = null;
   private keepAliveGain: GainNode | null = null;
   private lowLatencyMode = true;
+
+  private slotDsp: Record<VoiceRole, SlotDspSettings> = {
+    upper: getDefaultSlotDsp('upper'),
+    layer: getDefaultSlotDsp('layer'),
+    lower: getDefaultSlotDsp('lower'),
+  };
+  private masterFx: MasterFxSettings = getDefaultMasterFx();
 
   private loaded: LoadedInstrument | null = null;
   private layerLoaded: LoadedInstrument | null = null;
@@ -146,70 +186,28 @@ export class JuzisoundAudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx({ latencyHint: 'interactive' });
 
-      const voiceBus = ctx.createGain();
-      voiceBus.gain.value = 1.0;
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = this.masterVolume;
 
-      // 3-Band Warm Kronos Studio EQ
-      const eqLow = ctx.createBiquadFilter();
-      eqLow.type = 'lowshelf';
-      eqLow.frequency.value = 110;
-      eqLow.gain.value = this.settings.warmEqEnabled ? 2.0 : 0;
+      // Hard Safety Stage Limiter (keeps up to 250% Gain Boost loud, punchy & distortion-free)
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -1.0;
+      compressor.knee.value = 2;
+      compressor.ratio.value = 12;
+      compressor.attack.value = 0.002;
+      compressor.release.value = 0.06;
 
-      const eqMid = ctx.createBiquadFilter();
-      eqMid.type = 'peaking';
-      eqMid.frequency.value = 1200;
-      eqMid.Q.value = 1.1;
-      eqMid.gain.value = this.settings.warmEqEnabled ? -1.5 : 0;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.72;
 
-      const eqHigh = ctx.createBiquadFilter();
-      eqHigh.type = 'highshelf';
-      eqHigh.frequency.value = 6200;
-      eqHigh.gain.value = this.settings.warmEqEnabled ? 2.0 : 0;
+      masterGain.connect(compressor);
+      compressor.connect(analyser);
+      analyser.connect(ctx.destination);
 
-      voiceBus.connect(eqLow);
-      eqLow.connect(eqMid);
-      eqMid.connect(eqHigh);
-
-      // Stereo Chorus (Dual-Tap Modulated Delay L/R using pure AudioBuffer control sine!)
-      const chorusDelayL = ctx.createDelay(0.08);
-      chorusDelayL.delayTime.value = 0.015;
-      const chorusDelayR = ctx.createDelay(0.08);
-      chorusDelayR.delayTime.value = 0.021;
-
-      const chorusPanL = ctx.createStereoPanner();
-      chorusPanL.pan.value = -0.78;
-      const chorusPanR = ctx.createStereoPanner();
-      chorusPanR.pan.value = 0.78;
-
-      const chorusLfoBuf = createControlSineBuffer(ctx, 0.72);
-      const chorusLfoSrc = ctx.createBufferSource();
-      chorusLfoSrc.buffer = chorusLfoBuf;
-      chorusLfoSrc.loop = true;
-
-      const chorusDepthL = ctx.createGain();
-      chorusDepthL.gain.value = 0.0028; // ±2.8ms gentle lush sweep
-      const chorusDepthR = ctx.createGain();
-      chorusDepthR.gain.value = -0.0031; // inverted polarity for true stereo width
-
-      chorusLfoSrc.connect(chorusDepthL);
-      chorusLfoSrc.connect(chorusDepthR);
-      chorusDepthL.connect(chorusDelayL.delayTime);
-      chorusDepthR.connect(chorusDelayR.delayTime);
-      chorusLfoSrc.start();
-
-      const chorusWetGain = ctx.createGain();
-      chorusWetGain.gain.value = this.settings.chorusMix * 0.42;
-
-      eqHigh.connect(chorusDelayL);
-      eqHigh.connect(chorusDelayR);
-      chorusDelayL.connect(chorusPanL);
-      chorusDelayR.connect(chorusPanR);
-      chorusPanL.connect(chorusWetGain);
-      chorusPanR.connect(chorusWetGain);
-
-      // Lightweight Stereo Feedback Delay Reverb (replaces heavy ConvolverNode)
-      const reverbSend = ctx.createGain();
-      reverbSend.gain.value = 1.0;
+      // ===== Master FX 1: Reverb SmoothHall =====
+      const mfx1Bus = ctx.createGain();
+      mfx1Bus.gain.value = 1.0;
 
       const reverbDelayL = ctx.createDelay(0.5);
       reverbDelayL.delayTime.value = 0.067;
@@ -218,37 +216,29 @@ export class JuzisoundAudioEngine {
 
       const reverbDampL = ctx.createBiquadFilter();
       reverbDampL.type = 'lowpass';
-      reverbDampL.frequency.value = 2800;
+      reverbDampL.frequency.value = 2900;
       reverbDampL.Q.value = 0.5;
 
       const reverbDampR = ctx.createBiquadFilter();
       reverbDampR.type = 'lowpass';
-      reverbDampR.frequency.value = 2400;
+      reverbDampR.frequency.value = 2450;
       reverbDampR.Q.value = 0.5;
 
-      const initialFb = Math.min(0.68, 0.34 + this.settings.reverbMix * 0.32);
       const reverbFeedbackL = ctx.createGain();
-      reverbFeedbackL.gain.value = initialFb;
+      reverbFeedbackL.gain.value = 0.48;
       const reverbFeedbackR = ctx.createGain();
-      reverbFeedbackR.gain.value = initialFb;
+      reverbFeedbackR.gain.value = 0.48;
 
       const reverbPanL = ctx.createStereoPanner();
-      reverbPanL.pan.value = -0.58;
+      reverbPanL.pan.value = -0.62;
       const reverbPanR = ctx.createStereoPanner();
-      reverbPanR.pan.value = 0.58;
+      reverbPanR.pan.value = 0.62;
 
-      const dryGain = ctx.createGain();
-      dryGain.gain.value = 1 - this.settings.reverbMix * 0.35;
+      const mfx1WetGain = ctx.createGain();
+      mfx1WetGain.gain.value = 0.42;
 
-      const wetGain = ctx.createGain();
-      wetGain.gain.value = this.settings.reverbMix * 0.65;
-
-      eqHigh.connect(dryGain);
-      eqHigh.connect(reverbSend);
-      chorusWetGain.connect(reverbSend);
-
-      reverbSend.connect(reverbDelayL);
-      reverbSend.connect(reverbDelayR);
+      mfx1Bus.connect(reverbDelayL);
+      mfx1Bus.connect(reverbDelayR);
 
       reverbDelayL.connect(reverbDampL);
       reverbDampL.connect(reverbFeedbackL);
@@ -260,33 +250,167 @@ export class JuzisoundAudioEngine {
 
       reverbDampL.connect(reverbPanL);
       reverbDampR.connect(reverbPanR);
-      reverbPanL.connect(wetGain);
-      reverbPanR.connect(wetGain);
+      reverbPanL.connect(mfx1WetGain);
+      reverbPanR.connect(mfx1WetGain);
+      mfx1WetGain.connect(masterGain);
 
-      const masterGain = ctx.createGain();
-      masterGain.gain.value = this.masterVolume;
+      // ===== Master FX 2: St. Dynamic Delay (with cross-send into MFX1 Reverb) =====
+      const mfx2Bus = ctx.createGain();
+      mfx2Bus.gain.value = 1.0;
 
-      dryGain.connect(masterGain);
+      const mfx2DelayL = ctx.createDelay(1.2);
+      mfx2DelayL.delayTime.value = 0.32;
+      const mfx2DelayR = ctx.createDelay(1.2);
+      mfx2DelayR.delayTime.value = 0.44;
+
+      const mfx2DampL = ctx.createBiquadFilter();
+      mfx2DampL.type = 'lowpass';
+      mfx2DampL.frequency.value = 3400;
+      const mfx2DampR = ctx.createBiquadFilter();
+      mfx2DampR.type = 'lowpass';
+      mfx2DampR.frequency.value = 3100;
+
+      const mfx2FeedbackL = ctx.createGain();
+      mfx2FeedbackL.gain.value = 0.36;
+      const mfx2FeedbackR = ctx.createGain();
+      mfx2FeedbackR.gain.value = 0.36;
+
+      const mfx2PanL = ctx.createStereoPanner();
+      mfx2PanL.pan.value = -0.68;
+      const mfx2PanR = ctx.createStereoPanner();
+      mfx2PanR.pan.value = 0.68;
+
+      const mfx2WetGain = ctx.createGain();
+      mfx2WetGain.gain.value = 0.35;
+
+      const mfx2ToMfx1Gain = ctx.createGain();
+      mfx2ToMfx1Gain.gain.value = 0.42;
+
+      mfx2Bus.connect(mfx2DelayL);
+      mfx2Bus.connect(mfx2DelayR);
+
+      mfx2DelayL.connect(mfx2DampL);
+      mfx2DampL.connect(mfx2FeedbackL);
+      mfx2FeedbackL.connect(mfx2DelayR);
+
+      mfx2DelayR.connect(mfx2DampR);
+      mfx2DampR.connect(mfx2FeedbackR);
+      mfx2FeedbackR.connect(mfx2DelayL);
+
+      mfx2DampL.connect(mfx2PanL);
+      mfx2DampR.connect(mfx2PanR);
+      mfx2PanL.connect(mfx2WetGain);
+      mfx2PanR.connect(mfx2WetGain);
+      mfx2WetGain.connect(masterGain);
+
+      // Dynamic Delay cross-send into Reverb SmoothHall (just like Korg "to MFX1: 60")
+      mfx2DampL.connect(mfx2ToMfx1Gain);
+      mfx2DampR.connect(mfx2ToMfx1Gain);
+      mfx2ToMfx1Gain.connect(mfx1Bus);
+
+      // ===== Master FX 3: Stereo Chorus / Enhancer =====
+      const mfx3Bus = ctx.createGain();
+      mfx3Bus.gain.value = 1.0;
+
+      const chorusDelayL = ctx.createDelay(0.08);
+      chorusDelayL.delayTime.value = 0.015;
+      const chorusDelayR = ctx.createDelay(0.08);
+      chorusDelayR.delayTime.value = 0.021;
+
+      const chorusPanL = ctx.createStereoPanner();
+      chorusPanL.pan.value = -0.82;
+      const chorusPanR = ctx.createStereoPanner();
+      chorusPanR.pan.value = 0.82;
+
+      const chorusLfoBuf = createControlSineBuffer(ctx, 0.72);
+      const chorusLfoSrc = ctx.createBufferSource();
+      chorusLfoSrc.buffer = chorusLfoBuf;
+      chorusLfoSrc.loop = true;
+
+      const chorusDepthL = ctx.createGain();
+      chorusDepthL.gain.value = 0.0028;
+      const chorusDepthR = ctx.createGain();
+      chorusDepthR.gain.value = -0.0031;
+
+      chorusLfoSrc.connect(chorusDepthL);
+      chorusLfoSrc.connect(chorusDepthR);
+      chorusDepthL.connect(chorusDelayL.delayTime);
+      chorusDepthR.connect(chorusDelayR.delayTime);
+      chorusLfoSrc.start();
+
+      const chorusWetGain = ctx.createGain();
+      chorusWetGain.gain.value = 0.28;
+
+      mfx3Bus.connect(chorusDelayL);
+      mfx3Bus.connect(chorusDelayR);
+      chorusDelayL.connect(chorusPanL);
+      chorusDelayR.connect(chorusPanR);
+      chorusPanL.connect(chorusWetGain);
+      chorusPanR.connect(chorusWetGain);
       chorusWetGain.connect(masterGain);
-      wetGain.connect(masterGain);
 
-      // Stage Master Limiter
-      const compressor = ctx.createDynamicsCompressor();
-      compressor.threshold.value = -2.5;
-      compressor.knee.value = 9;
-      compressor.ratio.value = 3.8;
-      compressor.attack.value = 0.005;
-      compressor.release.value = 0.09;
+      // ===== 3 Persistent Zero-Overhead Channel Strips (UPPER / LAYER / LOWER) =====
+      const buildStrip = (): ChannelStrip => {
+        const input = ctx.createGain();
+        input.gain.value = 1.0;
 
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
-      analyser.smoothingTimeConstant = 0.72;
+        const gain = ctx.createGain();
+        gain.gain.value = 1.0;
 
-      masterGain.connect(compressor);
-      compressor.connect(analyser);
-      analyser.connect(ctx.destination);
+        const pan = ctx.createStereoPanner();
+        pan.pan.value = 0;
 
-      // Control-rate vibrato LFO (Mod Wheel CC1) via pure AudioBuffer loop
+        const eqLow = ctx.createBiquadFilter();
+        eqLow.type = 'lowshelf';
+        eqLow.frequency.value = 110;
+        eqLow.gain.value = 0;
+
+        const eqMid = ctx.createBiquadFilter();
+        eqMid.type = 'peaking';
+        eqMid.frequency.value = 1200;
+        eqMid.Q.value = 1.1;
+        eqMid.gain.value = 0;
+
+        const eqHigh = ctx.createBiquadFilter();
+        eqHigh.type = 'highshelf';
+        eqHigh.frequency.value = 6200;
+        eqHigh.gain.value = 0;
+
+        const dryTap = ctx.createGain();
+        dryTap.gain.value = 1.0;
+        const send1 = ctx.createGain();
+        send1.gain.value = 0.3;
+        const send2 = ctx.createGain();
+        send2.gain.value = 0.2;
+        const send3 = ctx.createGain();
+        send3.gain.value = 0.2;
+
+        input.connect(gain);
+        gain.connect(pan);
+        pan.connect(eqLow);
+        eqLow.connect(eqMid);
+        eqMid.connect(eqHigh);
+
+        eqHigh.connect(dryTap);
+        eqHigh.connect(send1);
+        eqHigh.connect(send2);
+        eqHigh.connect(send3);
+
+        dryTap.connect(masterGain);
+        send1.connect(mfx1Bus);
+        send2.connect(mfx2Bus);
+        send3.connect(mfx3Bus);
+
+        return { input, gain, pan, eqLow, eqMid, eqHigh, dryTap, send1, send2, send3 };
+      };
+
+      const strips: Record<VoiceRole, ChannelStrip> = {
+        upper: buildStrip(),
+        layer: buildStrip(),
+        lower: buildStrip(),
+      };
+
+      // Shared control-rate vibrato LFO (Mod Wheel CC1)
       const lfoBuffer = createControlSineBuffer(ctx, 5.5);
       const lfoSource = ctx.createBufferSource();
       lfoSource.buffer = lfoBuffer;
@@ -297,24 +421,34 @@ export class JuzisoundAudioEngine {
       lfoSource.start();
 
       this.ctx = ctx;
-      this.voiceBus = voiceBus;
-      this.eqLow = eqLow;
-      this.eqMid = eqMid;
-      this.eqHigh = eqHigh;
-      this.dryGain = dryGain;
-      this.chorusWetGain = chorusWetGain;
-      this.chorusLfoSrc = chorusLfoSrc;
-      this.wetGain = wetGain;
-      this.reverbSend = reverbSend;
+      this.strips = strips;
+      this.mfx1Bus = mfx1Bus;
+      this.mfx1WetGain = mfx1WetGain;
       this.reverbDelayL = reverbDelayL;
       this.reverbDelayR = reverbDelayR;
       this.reverbFeedbackL = reverbFeedbackL;
       this.reverbFeedbackR = reverbFeedbackR;
+
+      this.mfx2Bus = mfx2Bus;
+      this.mfx2DelayL = mfx2DelayL;
+      this.mfx2DelayR = mfx2DelayR;
+      this.mfx2FeedbackL = mfx2FeedbackL;
+      this.mfx2FeedbackR = mfx2FeedbackR;
+      this.mfx2WetGain = mfx2WetGain;
+      this.mfx2ToMfx1Gain = mfx2ToMfx1Gain;
+
+      this.mfx3Bus = mfx3Bus;
+      this.chorusWetGain = chorusWetGain;
+      this.chorusLfoSrc = chorusLfoSrc;
+
       this.masterGain = masterGain;
       this.compressor = compressor;
       this.analyser = analyser;
       this.lfoSource = lfoSource;
       this.lfoDepthGain = lfoDepthGain;
+
+      this.applyAllChannelStrips();
+      this.applyMasterTone();
     }
 
     if (this.lowLatencyMode) {
@@ -371,6 +505,85 @@ export class JuzisoundAudioEngine {
 
   public isLowLatencyMode(): boolean {
     return this.lowLatencyMode;
+  }
+
+  public setSlotDsp(role: VoiceRole, cfg: SlotDspSettings): void {
+    this.slotDsp[role] = { ...cfg };
+    this.applyChannelStrip(role);
+    this.updateActiveVoicesForRole(role);
+  }
+
+  public getSlotDsp(role: VoiceRole): SlotDspSettings {
+    return { ...this.slotDsp[role] };
+  }
+
+  public setMasterFx(cfg: MasterFxSettings): void {
+    this.masterFx = { ...cfg };
+    this.applyMasterTone();
+  }
+
+  public getMasterFx(): MasterFxSettings {
+    return { ...this.masterFx };
+  }
+
+  private applyAllChannelStrips(): void {
+    this.applyChannelStrip('upper');
+    this.applyChannelStrip('layer');
+    this.applyChannelStrip('lower');
+  }
+
+  private applyChannelStrip(role: VoiceRole): void {
+    if (!this.ctx || !this.strips) return;
+    const strip = this.strips[role];
+    const dsp = this.slotDsp[role];
+    const now = this.ctx.currentTime;
+
+    const baseRoleNorm = role === 'lower' ? 102 : role === 'layer' ? 88 : 112;
+    const faderMult = dsp.volume / baseRoleNorm;
+    const boostMult = Math.max(1, Math.min(2.5, dsp.gainBoostPct / 100));
+    const stripGain = dsp.muted ? 0 : faderMult * boostMult;
+    strip.gain.gain.setTargetAtTime(stripGain, now, 0.015);
+
+    const panVal = Math.max(-1, Math.min(1, dsp.pan / 64));
+    strip.pan.pan.setTargetAtTime(panVal, now, 0.015);
+
+    const warmLow = this.settings.warmEqEnabled ? 2.0 : 0;
+    const warmMid = this.settings.warmEqEnabled ? -1.5 : 0;
+    const warmHigh = this.settings.warmEqEnabled ? 2.0 : 0;
+    strip.eqLow.gain.setTargetAtTime(Math.max(-18, Math.min(18, dsp.eqLowDb + warmLow)), now, 0.02);
+    strip.eqMid.gain.setTargetAtTime(Math.max(-18, Math.min(18, dsp.eqMidDb + warmMid)), now, 0.02);
+    strip.eqHigh.gain.setTargetAtTime(Math.max(-18, Math.min(18, dsp.eqHighDb + warmHigh)), now, 0.02);
+
+    // Per-slot FX sends (zeroed when Dry checkbox is ON)
+    strip.send1.gain.setTargetAtTime(dsp.dry ? 0 : (dsp.fxSend1 / 127) * 1.15, now, 0.02);
+    strip.send2.gain.setTargetAtTime(dsp.dry ? 0 : (dsp.fxSend2 / 127) * 0.95, now, 0.02);
+    strip.send3.gain.setTargetAtTime(dsp.dry ? 0 : (dsp.fxSend3 / 127) * 0.95, now, 0.02);
+  }
+
+  private updateActiveVoicesForRole(role: VoiceRole): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dsp = this.slotDsp[role];
+    const lfoRate = this.computeLfoRateHz(dsp);
+    for (const v of this.activeVoicesList) {
+      if (v.role !== role || v.isReleasing || v.isDisconnected) continue;
+      v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity, role), now, 0.02);
+      v.filter.Q.setTargetAtTime(this.computeFilterQ(role), now, 0.02);
+      const targetRate = this.computePlaybackRate(v.midiNote, v.zone, role);
+      v.source.playbackRate.setTargetAtTime(targetRate, now, 0.01);
+      v.lfoSourceNode.playbackRate.setTargetAtTime(lfoRate / 5.5, now, 0.02);
+    }
+  }
+
+  private computeLfoRateHz(dsp: SlotDspSettings): number {
+    // 0..127 -> 0.5 Hz .. 11.5 Hz
+    return 0.5 + (dsp.lfoSpeed / 127) * 11;
+  }
+
+  private computeFilterQ(role: VoiceRole): number {
+    const dsp = this.slotDsp[role];
+    const base = this.isSuperArticulationActive() ? 0.72 : 0.85;
+    return base + (dsp.resonance / 127) * 9.5;
   }
 
   public getAudioContext(): AudioContext {
@@ -594,62 +807,59 @@ export class JuzisoundAudioEngine {
   private applyMasterTone(): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    const mfx = this.masterFx;
     const rMix = Math.max(0, Math.min(1, this.settings.reverbMix));
     const cMix = Math.max(0, Math.min(1, this.settings.chorusMix));
 
-    if (this.dryGain) this.dryGain.gain.setTargetAtTime(1 - rMix * 0.35, now, 0.02);
-    if (this.wetGain) this.wetGain.gain.setTargetAtTime(rMix * 0.65, now, 0.02);
-    const fbGain = Math.min(0.68, 0.34 + rMix * 0.32);
-    if (this.reverbFeedbackL) this.reverbFeedbackL.gain.setTargetAtTime(fbGain, now, 0.02);
-    if (this.reverbFeedbackR) this.reverbFeedbackR.gain.setTargetAtTime(fbGain, now, 0.02);
-    if (this.chorusWetGain) this.chorusWetGain.gain.setTargetAtTime(cMix * 0.42, now, 0.02);
+    // Master FX 1: Reverb SmoothHall
+    const mfx1Wet = mfx.mfx1Enabled ? (mfx.mfx1WetPct / 100) * (0.45 + rMix * 0.9) : 0;
+    if (this.mfx1WetGain) this.mfx1WetGain.gain.setTargetAtTime(Math.min(1.1, mfx1Wet), now, 0.025);
+    const fbGain = mfx.mfx1Enabled ? Math.min(0.72, 0.32 + (mfx.mfx1WetPct / 100) * 0.34) : 0;
+    if (this.reverbFeedbackL) this.reverbFeedbackL.gain.setTargetAtTime(fbGain, now, 0.025);
+    if (this.reverbFeedbackR) this.reverbFeedbackR.gain.setTargetAtTime(fbGain, now, 0.025);
 
-    if (this.eqLow) this.eqLow.gain.setTargetAtTime(this.settings.warmEqEnabled ? 2.0 : 0, now, 0.02);
-    if (this.eqMid) this.eqMid.gain.setTargetAtTime(this.settings.warmEqEnabled ? -1.5 : 0, now, 0.02);
-    if (this.eqHigh) this.eqHigh.gain.setTargetAtTime(this.settings.warmEqEnabled ? 2.0 : 0, now, 0.02);
-
-    // Update active filter cutoffs smoothly when brightness slider moves
-    if (this.monoVoice && !this.monoVoice.isReleasing) {
-      this.monoVoice.filter.frequency.setTargetAtTime(
-        this.computeVelocityCutoff(this.monoVoice.velocity),
+    // Master FX 2: St. Dynamic Delay
+    const dlySecL = Math.max(0.06, Math.min(0.95, mfx.mfx2DelayMs / 1000));
+    const dlySecR = Math.max(0.06, Math.min(1.15, dlySecL * 1.333));
+    if (this.mfx2DelayL) this.mfx2DelayL.delayTime.setTargetAtTime(dlySecL, now, 0.03);
+    if (this.mfx2DelayR) this.mfx2DelayR.delayTime.setTargetAtTime(dlySecR, now, 0.03);
+    const dlyFb = mfx.mfx2Enabled ? Math.max(0.05, Math.min(0.8, mfx.mfx2FeedbackPct / 100)) : 0;
+    if (this.mfx2FeedbackL) this.mfx2FeedbackL.gain.setTargetAtTime(dlyFb, now, 0.025);
+    if (this.mfx2FeedbackR) this.mfx2FeedbackR.gain.setTargetAtTime(dlyFb, now, 0.025);
+    if (this.mfx2WetGain) {
+      this.mfx2WetGain.gain.setTargetAtTime(mfx.mfx2Enabled ? (mfx.mfx2WetPct / 100) * 0.85 : 0, now, 0.025);
+    }
+    if (this.mfx2ToMfx1Gain) {
+      this.mfx2ToMfx1Gain.gain.setTargetAtTime(
+        mfx.mfx2Enabled && mfx.mfx1Enabled ? (mfx.mfx2ToMfx1 / 127) * 0.65 : 0,
         now,
         0.025
       );
     }
-    if (this.layerMonoVoice && !this.layerMonoVoice.isReleasing) {
-      this.layerMonoVoice.filter.frequency.setTargetAtTime(
-        this.computeVelocityCutoff(this.layerMonoVoice.velocity),
-        now,
-        0.025
-      );
-    }
-    for (const v of this.polyVoices.values()) {
-      if (!v.isReleasing) {
-        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
-      }
-    }
-    for (const v of this.layerPolyVoices.values()) {
-      if (!v.isReleasing) {
-        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
-      }
-    }
-    for (const v of this.lowerVoices.values()) {
-      if (!v.isReleasing) {
-        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity), now, 0.025);
+
+    // Master FX 3: Stereo Chorus / Enhancer
+    const mfx3Wet = mfx.mfx3Enabled ? (mfx.mfx3WetPct / 100) * (0.45 + cMix * 0.85) : 0;
+    if (this.chorusWetGain) this.chorusWetGain.gain.setTargetAtTime(Math.min(0.95, mfx3Wet), now, 0.025);
+
+    this.applyAllChannelStrips();
+
+    for (const v of this.activeVoicesList) {
+      if (!v.isReleasing && !v.isDisconnected) {
+        v.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(v.velocity, v.role), now, 0.025);
       }
     }
   }
 
   /**
-   * Computes expressive velocity-sensitive Lowpass Filter cutoff frequency (Hz).
-   * Soft playing = warm intimate tone (~1200..2600 Hz).
-   * Strong playing = open Kronos brilliance (up to ~19,000 Hz).
+   * Computes expressive velocity-sensitive Lowpass Filter cutoff frequency (Hz),
+   * incorporating the slot's Easy Sound Edit Cutoff knob (0..127).
    */
-  private computeVelocityCutoff(velocity: number): number {
+  private computeVelocityCutoff(velocity: number, role: VoiceRole = 'upper'): number {
     const velNorm = Math.pow(Math.max(0.05, Math.min(1, velocity / 127)), 1.55);
-    const bright = Math.max(0.1, Math.min(1, this.settings.filterBrightness));
-    const minHz = 700 + bright * 900;
-    const maxHz = 3600 + bright * 15400;
+    const slotCutoffNorm = Math.max(0.08, Math.min(1, this.slotDsp[role].cutoff / 108));
+    const bright = Math.max(0.08, Math.min(1, this.settings.filterBrightness * slotCutoffNorm));
+    const minHz = 320 + bright * 1280;
+    const maxHz = 1400 + bright * 17600;
     return minHz + (maxHz - minHz) * velNorm;
   }
 
@@ -769,41 +979,30 @@ export class JuzisoundAudioEngine {
     return valid[0];
   }
 
-  private computePlaybackRate(midiNote: number, zone: ZoneMetadata): number {
+  private computePlaybackRate(midiNote: number, zone: ZoneMetadata, role: VoiceRole = 'upper'): number {
     const pc = ((midiNote % 12) + 12) % 12;
     const tashreeq = this.tashreeqCents[pc] || 0;
-    const bendSemitones = this.pitchBend * this.settings.pitchBendRange;
+    const dsp = this.slotDsp[role];
+    // STRICT: Per-slot PB Sensitivity (0 default for Lower/Pad, 2 default for Upper/Layer!)
+    const pbSens = dsp.pbSensitivity;
+    const bendSemitones = this.pitchBend * pbSens;
+    const octSemitones = (dsp.octTranspose || 0) * 12;
     const totalSemitones =
-      midiNote - zone.rootKey + zone.coarseTune + bendSemitones + (zone.fineTune + tashreeq) / 100;
+      midiNote -
+      zone.rootKey +
+      zone.coarseTune +
+      octSemitones +
+      bendSemitones +
+      (zone.fineTune + (dsp.detune || 0) + tashreeq) / 100;
     return Math.max(0.0625, Math.min(16, Math.pow(2, totalSemitones / 12)));
   }
 
   private retuneAllActiveVoices(timeConstSec: number): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    if (this.monoVoice && !this.monoVoice.isReleasing) {
-      const targetRate = this.computePlaybackRate(this.monoVoice.midiNote, this.monoVoice.zone);
-      this.monoVoice.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
-    }
-    if (this.layerMonoVoice && !this.layerMonoVoice.isReleasing) {
-      const targetRate = this.computePlaybackRate(this.layerMonoVoice.midiNote, this.layerMonoVoice.zone);
-      this.layerMonoVoice.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
-    }
-    for (const v of this.polyVoices.values()) {
-      if (!v.isReleasing) {
-        const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
-        v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
-      }
-    }
-    for (const v of this.layerPolyVoices.values()) {
-      if (!v.isReleasing) {
-        const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
-        v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
-      }
-    }
-    for (const v of this.lowerVoices.values()) {
-      if (!v.isReleasing) {
-        const targetRate = this.computePlaybackRate(v.midiNote, v.zone);
+    for (const v of this.activeVoicesList) {
+      if (!v.isReleasing && !v.isDisconnected) {
+        const targetRate = this.computePlaybackRate(v.midiNote, v.zone, v.role);
         v.source.playbackRate.setTargetAtTime(targetRate, now, Math.max(0.002, timeConstSec));
       }
     }
@@ -815,12 +1014,22 @@ export class JuzisoundAudioEngine {
     velocity: number,
     zone: ZoneMetadata,
     instrumentOverride?: LoadedInstrument,
-    options?: { skipAttackMs?: number; gainScale?: number; isLayer?: boolean; isLowerHold?: boolean }
+    options?: {
+      skipAttackMs?: number;
+      gainScale?: number;
+      isLayer?: boolean;
+      isLowerHold?: boolean;
+      role?: VoiceRole;
+    }
   ): ActiveVoice | null {
     const ctx = this.ensureContext();
     const target = instrumentOverride || this.loaded;
     const sample = target?.samples.get(zone.sampleId);
-    if (!sample || !this.voiceBus || !this.lfoDepthGain || !this.lfoSource) return null;
+    if (!sample || !this.strips || !this.lfoDepthGain || !this.lfoSource) return null;
+
+    const role: VoiceRole = options?.role ?? (options?.isLayer ? 'layer' : 'upper');
+    const dsp = this.slotDsp[role];
+    const strip = this.strips[role];
 
     // Enforce strict Max Polyphony = 4 to prevent crackling on weak Android CPUs.
     // Protect active Lower Hold voices from being stolen by Upper solo notes whenever possible!
@@ -836,14 +1045,13 @@ export class JuzisoundAudioEngine {
       this.forceStopVoice(victim);
     }
 
-    const targetRate = this.computePlaybackRate(midiNote, zone);
-    const superArt = this.isSuperArticulationActive();
+    const targetRate = this.computePlaybackRate(midiNote, zone, role);
+    const superArt = this.isSuperArticulationActive() && role !== 'lower';
     const now = ctx.currentTime;
 
     const source = ctx.createBufferSource();
     source.buffer = sample.buffer;
     if (superArt) {
-      // Super Articulation micro-grace slide up from half-tone (-100¢) into true pitch
       const slideStartRate = Math.max(0.0625, targetRate * Math.pow(2, -1 / 12));
       source.playbackRate.setValueAtTime(slideStartRate, now);
       source.playbackRate.exponentialRampToValueAtTime(targetRate, now + 0.068);
@@ -851,26 +1059,33 @@ export class JuzisoundAudioEngine {
       source.playbackRate.value = targetRate;
     }
 
-    // Mod Wheel (CC1) vibrato routed from control-rate AudioBuffer sine loop
-    this.lfoDepthGain.connect(source.detune);
+    // Mod Wheel (CC1) vibrato — only modulate voices with pbSensitivity > 0 or Upper/Layer
+    if (role !== 'lower' || dsp.pbSensitivity > 0) {
+      this.lfoDepthGain.connect(source.detune);
+    }
 
-    // Natural Delayed Solo Vibrato (pure AudioBuffer LFO — zero OscillatorNode!)
-    // Standard: 450ms pure steady tone -> ±11¢. Super Articulation: 160ms bloom -> ±16¢ singing vibrato.
+    // Per-voice control-rate LFO (Easy Sound Edit: Lfo Dpt / Lfo Spd / Lfo Del)
+    const lfoBuffer = createControlSineBuffer(ctx, 5.5);
+    const lfoSourceNode = ctx.createBufferSource();
+    lfoSourceNode.buffer = lfoBuffer;
+    lfoSourceNode.loop = true;
+    lfoSourceNode.playbackRate.value = this.computeLfoRateHz(dsp) / 5.5;
+
     const delayedVibratoGain = ctx.createGain();
     delayedVibratoGain.gain.setValueAtTime(0, now);
-    if (superArt) {
-      delayedVibratoGain.gain.setValueAtTime(0, now + 0.16);
-      delayedVibratoGain.gain.linearRampToValueAtTime(16, now + 0.42);
-    } else {
-      delayedVibratoGain.gain.setValueAtTime(0, now + 0.45);
-      delayedVibratoGain.gain.linearRampToValueAtTime(11, now + 0.85);
+    const lfoDepthCents = superArt
+      ? Math.max(16, (dsp.lfoDepth / 127) * 48)
+      : (dsp.lfoDepth / 127) * 42;
+    const lfoDelaySec = superArt ? 0.16 : Math.max(0.02, (dsp.lfoDelay / 127) * 0.9);
+    if (lfoDepthCents > 0.2) {
+      delayedVibratoGain.gain.setValueAtTime(0, now + lfoDelaySec);
+      delayedVibratoGain.gain.linearRampToValueAtTime(lfoDepthCents, now + lfoDelaySec + 0.35);
     }
-    this.lfoSource.connect(delayedVibratoGain);
+    lfoSourceNode.connect(delayedVibratoGain);
     delayedVibratoGain.connect(source.detune);
+    lfoSourceNode.start(now);
 
     // Activate exact sample loop points whenever present so notes sustain cleanly until Note Off.
-    // When Lower Hold is active, ALWAYS force endless looping (source.loop = true) even if the
-    // sample has no preset loopStart/loopEnd so the left-hand drone/chord NEVER stops on its own.
     const effectiveSampleRate =
       sample.buffer.sampleRate > 0
         ? sample.buffer.sampleRate
@@ -892,7 +1107,6 @@ export class JuzisoundAudioEngine {
         source.loopEnd = endSec;
       }
     } else if (options?.isLowerHold && bufDur > 0.006) {
-      // Fallback endless loop across the sustained body (or full buffer for short samples)
       const fallbackStartSec = bufDur > 0.4 ? Math.min(bufDur * 0.1, 0.08) : 0;
       const fallbackEndSec = bufDur > 0.4 ? Math.max(fallbackStartSec + 0.05, bufDur - 0.008) : bufDur;
       source.loop = true;
@@ -900,23 +1114,26 @@ export class JuzisoundAudioEngine {
       source.loopEnd = fallbackEndSec;
     }
 
-    // Dynamic Velocity-Sensitive Lowpass Filter (warm on soft hits, bright and open on strong hits)
+    // Dynamic Velocity-Sensitive Lowpass Filter + Easy Sound Edit Cutoff & Resonance
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.Q.value = superArt ? 0.72 : 0.85;
-    const baseCutoff = this.computeVelocityCutoff(velocity);
+    filter.Q.value = this.computeFilterQ(role);
+    const baseCutoff = this.computeVelocityCutoff(velocity, role);
     const targetCutoff = superArt ? Math.min(19500, baseCutoff * 1.18 + 380) : baseCutoff;
-    const attackStartCutoff = Math.min(targetCutoff, Math.max(550, targetCutoff * (superArt ? 0.52 : 0.62)));
-    const attackSec = this.lowLatencyMode
-      ? this.settings.attackMs <= 12
+    const attackStartCutoff = Math.min(targetCutoff, Math.max(420, targetCutoff * (superArt ? 0.52 : 0.62)));
+
+    // Attack: combine global setting with per-slot Easy Edit knob (0..127 -> 0..900ms)
+    const slotAttackMs = dsp.attack <= 8 ? this.settings.attackMs : Math.round((dsp.attack / 127) * 900);
+    const attackSec =
+      this.lowLatencyMode && slotAttackMs <= 12
         ? 0.001
-        : Math.max(0.001, this.settings.attackMs / 1000)
-      : Math.max(0.002, this.settings.attackMs / 1000);
-    if (this.lowLatencyMode && this.settings.attackMs <= 12 && !superArt) {
+        : Math.max(0.001, slotAttackMs / 1000);
+
+    if (this.lowLatencyMode && slotAttackMs <= 12 && !superArt) {
       filter.frequency.setValueAtTime(targetCutoff, now);
     } else {
       filter.frequency.setValueAtTime(attackStartCutoff, now);
-      filter.frequency.exponentialRampToValueAtTime(targetCutoff, now + Math.min(0.16, attackSec + (superArt ? 0.065 : 0.04)));
+      filter.frequency.exponentialRampToValueAtTime(targetCutoff, now + Math.min(0.18, attackSec + (superArt ? 0.065 : 0.04)));
     }
 
     const gain = ctx.createGain();
@@ -928,13 +1145,18 @@ export class JuzisoundAudioEngine {
     const skipSec = options?.skipAttackMs ? Math.max(0, options.skipAttackMs / 1000) : 0;
     const safeOffset = skipSec > 0 ? Math.min(skipSec, Math.max(0, sample.buffer.duration - 0.015)) : 0;
 
+    gain.gain.setValueAtTime(0.0001, now);
     if (safeOffset > 0) {
-      // Smooth short fade-in when skipping the first 35ms for seamless legato welding
-      gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(targetPeak, now + (this.lowLatencyMode ? 0.005 : 0.012));
     } else {
-      gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(targetPeak, now + attackSec);
+    }
+
+    // Optional Decay shaping when Decay knob is lowered below neutral (64)
+    if (dsp.decay < 60 && !options?.isLowerHold) {
+      const decaySec = Math.max(0.05, (dsp.decay / 60) * 1.15);
+      const sustainRatio = Math.max(0.18, dsp.decay / 64);
+      gain.gain.setTargetAtTime(targetPeak * sustainRatio, now + attackSec, decaySec * 0.35);
     }
 
     const panner = ctx.createStereoPanner();
@@ -943,16 +1165,18 @@ export class JuzisoundAudioEngine {
     source.connect(filter);
     filter.connect(gain);
     gain.connect(panner);
-    panner.connect(this.voiceBus);
+    panner.connect(strip.input);
 
     source.start(now, safeOffset);
 
     const voice: ActiveVoice = {
+      role,
       source,
       filter,
       gain,
       panner,
       delayedVibratoGain,
+      lfoSourceNode,
       zone,
       midiNote,
       rawNote,
@@ -983,9 +1207,14 @@ export class JuzisoundAudioEngine {
     try {
       voice.source.onended = null;
       this.lfoDepthGain?.disconnect(voice.source.detune);
-      this.lfoSource?.disconnect(voice.delayedVibratoGain);
     } catch {
       // already disconnected
+    }
+    try {
+      voice.lfoSourceNode.stop();
+      voice.lfoSourceNode.disconnect();
+    } catch {
+      // already stopped
     }
     try {
       voice.source.disconnect();
@@ -1029,12 +1258,17 @@ export class JuzisoundAudioEngine {
     if (!this.ctx || voice.isReleasing || voice.isDisconnected) return;
     voice.isReleasing = true;
     const now = this.ctx.currentTime;
+    const dsp = this.slotDsp[voice.role];
+    const slotRelSec =
+      dsp.release === 42
+        ? Math.max(0.015, this.settings.releaseMs / 1000)
+        : Math.max(0.015, (dsp.release / 127) * 2.8);
     const relSec =
       customRelSec !== undefined
         ? Math.max(0.008, customRelSec)
         : fast
           ? 0.025
-          : Math.max(0.015, this.settings.releaseMs / 1000);
+          : slotRelSec;
 
     try {
       voice.gain.gain.cancelScheduledValues(now);
@@ -1046,10 +1280,16 @@ export class JuzisoundAudioEngine {
       return;
     }
 
-    // Safety fallback disconnect in case Android WebView drops onended
     voice.cleanupTimerId = window.setTimeout(() => {
       this.disconnectVoice(voice);
     }, Math.ceil((relSec + 0.08) * 1000));
+  }
+
+  private computeGlideSec(role: VoiceRole): number {
+    const dsp = this.slotDsp[role];
+    if (!dsp.portamentoEnabled) return 0;
+    const knobMs = dsp.portamentoTime === 24 ? this.settings.glideMs : (dsp.portamentoTime / 127) * 450;
+    return knobMs <= 2 ? 0 : knobMs / 1000;
   }
 
   private glideMonoVoice(
@@ -1060,25 +1300,30 @@ export class JuzisoundAudioEngine {
   ): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    const dsp = this.slotDsp[voice.role];
     voice.midiNote = midiNote;
     voice.rawNote = rawNote;
     voice.velocity = velocity;
 
-    voice.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(velocity), now, 0.025);
+    voice.filter.frequency.setTargetAtTime(this.computeVelocityCutoff(velocity, voice.role), now, 0.025);
     const velScale = Math.pow(Math.max(0.08, velocity / 127), 1.35);
     const zoneGain = Math.pow(10, (voice.zone.gainDb || 0) / 20);
     voice.gain.gain.setTargetAtTime(Math.min(1.0, velScale * zoneGain * 0.94 * voice.gainScale), now, 0.02);
 
+    const lfoDepthCents = (dsp.lfoDepth / 127) * 42;
+    const lfoDelaySec = Math.max(0.02, (dsp.lfoDelay / 127) * 0.9);
     voice.delayedVibratoGain.gain.cancelScheduledValues(now);
     voice.delayedVibratoGain.gain.setValueAtTime(0, now);
-    voice.delayedVibratoGain.gain.setValueAtTime(0, now + 0.45);
-    voice.delayedVibratoGain.gain.linearRampToValueAtTime(11, now + 0.85);
+    if (lfoDepthCents > 0.2) {
+      voice.delayedVibratoGain.gain.setValueAtTime(0, now + lfoDelaySec);
+      voice.delayedVibratoGain.gain.linearRampToValueAtTime(lfoDepthCents, now + lfoDelaySec + 0.35);
+    }
 
-    const targetRate = this.computePlaybackRate(midiNote, voice.zone);
-    const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
+    const targetRate = this.computePlaybackRate(midiNote, voice.zone, voice.role);
+    const glideSec = this.computeGlideSec(voice.role);
     voice.source.playbackRate.cancelScheduledValues(now);
     voice.source.playbackRate.setValueAtTime(voice.source.playbackRate.value, now);
-    if (this.settings.glideMs <= 2) {
+    if (glideSec <= 0.002) {
       voice.source.playbackRate.setValueAtTime(targetRate, now);
     } else {
       voice.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
@@ -1160,6 +1405,7 @@ export class JuzisoundAudioEngine {
         const v = this.createVoice(rawNote, lowerMidi, velocity, zone, this.lowerLoaded, {
           gainScale: this.lowerVolume,
           isLowerHold: isHold,
+          role: 'lower',
         });
         if (v) this.lowerVoices.set(rawNote, v);
       }
@@ -1265,19 +1511,19 @@ export class JuzisoundAudioEngine {
       const transpose = this.settings.transpose ?? 0;
       const prevMidi = Math.max(0, Math.min(127, prev.rawNote + this.settings.octaveShift * 12 + transpose));
       const now = this.ctx.currentTime;
-      const glideSec = Math.max(0.003, this.settings.glideMs / 1000);
       const slideBack = (v: ActiveVoice) => {
         if (v.isReleasing) return;
         v.rawNote = prev.rawNote;
         v.midiNote = prevMidi;
         v.velocity = prev.velocity;
-        const targetRate = this.computePlaybackRate(prevMidi, v.zone);
+        const targetRate = this.computePlaybackRate(prevMidi, v.zone, v.role);
         v.source.playbackRate.cancelScheduledValues(now);
         v.source.playbackRate.setValueAtTime(v.source.playbackRate.value, now);
-        if (this.settings.glideMs <= 2) {
+        const effGlide = this.computeGlideSec(v.role);
+        if (effGlide <= 0.002) {
           v.source.playbackRate.setValueAtTime(targetRate, now);
         } else {
-          v.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + glideSec);
+          v.source.playbackRate.exponentialRampToValueAtTime(targetRate, now + effGlide);
         }
       };
       if (this.monoVoice) slideBack(this.monoVoice);
@@ -1467,7 +1713,7 @@ export class JuzisoundAudioEngine {
 
     const pc = ((active.midiNote % 12) + 12) % 12;
     const tashreeq = this.tashreeqCents[pc] || 0;
-    const bendCents = this.pitchBend * this.settings.pitchBendRange * 100;
+    const bendCents = this.pitchBend * this.slotDsp[active.role].pbSensitivity * 100;
     const freq = midiToFrequencyHz(active.midiNote, tashreeq + active.zone.fineTune + bendCents);
 
     return {
@@ -1500,11 +1746,36 @@ export class JuzisoundAudioEngine {
     try {
       this.lfoSource?.stop();
       this.chorusLfoSrc?.stop();
-      this.reverbSend?.disconnect();
+      this.mfx1Bus?.disconnect();
+      this.mfx1WetGain?.disconnect();
+      this.mfx2Bus?.disconnect();
+      this.mfx2DelayL?.disconnect();
+      this.mfx2DelayR?.disconnect();
+      this.mfx2FeedbackL?.disconnect();
+      this.mfx2FeedbackR?.disconnect();
+      this.mfx2WetGain?.disconnect();
+      this.mfx2ToMfx1Gain?.disconnect();
+      this.mfx3Bus?.disconnect();
       this.reverbDelayL?.disconnect();
       this.reverbDelayR?.disconnect();
       this.reverbFeedbackL?.disconnect();
       this.reverbFeedbackR?.disconnect();
+      if (this.strips) {
+        for (const r of ['upper', 'layer', 'lower'] as VoiceRole[]) {
+          const s = this.strips[r];
+          s.input.disconnect();
+          s.gain.disconnect();
+          s.pan.disconnect();
+          s.eqLow.disconnect();
+          s.eqMid.disconnect();
+          s.eqHigh.disconnect();
+          s.dryTap.disconnect();
+          s.send1.disconnect();
+          s.send2.disconnect();
+          s.send3.disconnect();
+        }
+        this.strips = null;
+      }
     } catch {
       // ignore
     }

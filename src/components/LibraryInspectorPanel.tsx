@@ -26,7 +26,7 @@ interface LibraryInspectorPanelProps {
   onSwapZoneEndianness: (instrument: SavedInstrument, zone: ZoneMetadata) => Promise<void>;
   onExportPack: () => Promise<void>;
   onImportPack: (file: File) => Promise<void>;
-  onRenameInstrument: (inst: SavedInstrument) => void;
+  onEditInstrument: (inst: SavedInstrument) => void;
   packBusy?: boolean;
 }
 
@@ -51,7 +51,7 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
   onSwapZoneEndianness,
   onExportPack,
   onImportPack,
-  onRenameInstrument,
+  onEditInstrument,
   packBusy = false,
 }) => {
   const { t, isRtl } = useI18n();
@@ -236,10 +236,13 @@ export const LibraryInspectorPanel: React.FC<LibraryInspectorPanelProps> = ({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => onRenameInstrument(inst)}
-                      title={t.renameSoundBtn}
-                      aria-label={t.renameSoundBtn}
-                      className="p-2 rounded border border-[#352C1B] text-[#E5C158] hover:border-[#D4AF37] cursor-pointer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditInstrument(inst);
+                      }}
+                      title={t.viInspectorBtnTitle}
+                      aria-label={t.viInspectorBtnTitle}
+                      className="p-2 rounded border border-[#6E5620] bg-[#19150A] text-[#FEF08A] hover:border-[#FDE047] cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
