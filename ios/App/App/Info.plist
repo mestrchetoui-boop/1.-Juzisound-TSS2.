@@ -50,6 +50,8 @@
 	<string>يحتاج التطبيق إلى إذن البلوتوث للاتصال بكلافيي الأورغ اللاسلكي عبر Bluetooth MIDI.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>يحتاج التطبيق إلى إذن البلوتوث لاستقبال إشارات MIDI اللاسلكية أثناء العزف الحي.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>يحتاج التطبيق إلى الوصول للميكروفون لتنفيذ ميزة التقسيم الحي ومحاسبة المغني (AI Taqsim Mawal).</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

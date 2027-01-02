@@ -63,6 +63,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:2 string bluetooth-peripheral" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSBluetoothAlwaysUsageDescription string 'يحتاج التطبيق إلى إذن البلوتوث للاتصال بكلافيي الأورغ اللاسلكي عبر Bluetooth MIDI.'" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSBluetoothAlwaysUsageDescription 'يحتاج التطبيق إلى إذن البلوتوث للاتصال بكلافيي الأورغ اللاسلكي عبر Bluetooth MIDI.'" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :NSBluetoothPeripheralUsageDescription string 'يحتاج التطبيق إلى إذن البلوتوث لاستقبال إشارات MIDI اللاسلكية أثناء العزف الحي.'" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSBluetoothPeripheralUsageDescription 'يحتاج التطبيق إلى إذن البلوتوث لاستقبال إشارات MIDI اللاسلكية أثناء العزف الحي.'" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string 'يحتاج التطبيق إلى الوصول للميكروفون لتنفيذ ميزة التقسيم الحي ومحاسبة المغني (AI Taqsim Mawal).'" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription 'يحتاج التطبيق إلى الوصول للميكروفون لتنفيذ ميزة التقسيم الحي ومحاسبة المغني (AI Taqsim Mawal).'" "$PLIST"
           /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" "$PLIST"

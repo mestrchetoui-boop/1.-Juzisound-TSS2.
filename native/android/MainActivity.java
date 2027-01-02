@@ -1,10 +1,16 @@
 package com.juzisound.tss2;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -13,7 +19,7 @@ import com.getcapacitor.BridgeActivity;
 /**
  * Juzisound Total Solo Sampler 2 — MainActivity
  * Enables true Immersive Sticky Fullscreen Mode on launch and after focus changes,
- * hiding both the top Status Bar and bottom Navigation Bar (Back/Home/Recents).
+ * and automatically grants WebChromeClient microphone permission requests for AI Taqsim live vocal mic input.
  */
 public class MainActivity extends BridgeActivity {
 
@@ -22,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FolderPickerPlugin.class);
         super.onCreate(savedInstanceState);
         applyImmersiveFullscreen();
+        setupMicrophonePermissionHandler();
     }
 
     @Override
@@ -35,6 +42,28 @@ public class MainActivity extends BridgeActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyImmersiveFullscreen();
+        }
+    }
+
+    private void setupMicrophonePermissionHandler() {
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().setWebChromeClient(new WebChromeClient() {
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        for (String resource : request.getResources()) {
+                            if (resource.equals(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                                if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                    ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.RECORD_AUDIO, Manifest.permission.MODIFY_AUDIO_SETTINGS}, 1001);
+                                }
+                                request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                                return;
+                            }
+                        }
+                        request.deny();
+                    }
+                }
+            });
         }
     }
 
