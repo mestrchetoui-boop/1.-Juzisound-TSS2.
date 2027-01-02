@@ -1,14 +1,18 @@
 package com.juzisound.tss2;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
@@ -19,16 +23,20 @@ import com.getcapacitor.BridgeActivity;
 /**
  * Juzisound Total Solo Sampler 2 — MainActivity
  * Enables true Immersive Sticky Fullscreen Mode on launch and after focus changes,
- * and automatically grants WebChromeClient microphone permission requests for AI Taqsim live vocal mic input.
+ * automatically grants WebChromeClient microphone permission requests,
+ * and supports onShowFileChooser for seamless file/audio/video uploads in Android WebView.
  */
 public class MainActivity extends BridgeActivity {
+
+    private ValueCallback<Uri[]> mUploadMessage;
+    private final static int FILE_CHOOSER_RESULT_CODE = 2000;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(FolderPickerPlugin.class);
         super.onCreate(savedInstanceState);
         applyImmersiveFullscreen();
-        setupMicrophonePermissionHandler();
+        setupWebChromeClient();
     }
 
     @Override
@@ -45,7 +53,7 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void setupMicrophonePermissionHandler() {
+    private void setupWebChromeClient() {
         if (getBridge() != null && getBridge().getWebView() != null) {
             getBridge().getWebView().setWebChromeClient(new WebChromeClient() {
                 @Override
@@ -63,7 +71,51 @@ public class MainActivity extends BridgeActivity {
                         request.deny();
                     }
                 }
+
+                @Override
+                public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                    if (mUploadMessage != null) {
+                        mUploadMessage.onReceiveValue(null);
+                    }
+                    mUploadMessage = filePathCallback;
+
+                    Intent intent = fileChooserParams.createIntent();
+                    try {
+                        startActivityForResult(intent, FILE_CHOOSER_RESULT_CODE);
+                    } catch (Exception e) {
+                        mUploadMessage = null;
+                        return false;
+                    }
+                    return true;
+                }
             });
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
+        if (requestCode == FILE_CHOOSER_RESULT_CODE) {
+            if (mUploadMessage == null) {
+                super.onActivityResult(requestCode, resultCode, intent);
+                return;
+            }
+            Uri[] results = null;
+            if (resultCode == RESULT_OK && intent != null) {
+                String dataString = intent.getDataString();
+                if (dataString != null) {
+                    results = new Uri[]{Uri.parse(dataString)};
+                } else if (intent.getClipData() != null) {
+                    int count = intent.getClipData().getItemCount();
+                    results = new Uri[count];
+                    for (int i = 0; i < count; i++) {
+                        results[i] = intent.getClipData().getItemAt(i).getUri();
+                    }
+                }
+            }
+            mUploadMessage.onReceiveValue(results);
+            mUploadMessage = null;
+        } else {
+            super.onActivityResult(requestCode, resultCode, intent);
         }
     }
 

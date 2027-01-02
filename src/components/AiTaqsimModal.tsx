@@ -707,11 +707,7 @@ export const AiTaqsimModal: React.FC<AiTaqsimModalProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept={
-                      isIosDevice()
-                        ? undefined
-                        : '.mp4,.mov,.webm,.mkv,.mp3,.wav,.m4a,.ogg,audio/*,video/*'
-                    }
+                    accept="*/*"
                     onChange={(e) => void handleFileChange(e)}
                     className="hidden"
                   />
