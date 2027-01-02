@@ -22,6 +22,12 @@ import {
 import { float32ToAudioBuffer } from './sampleDB';
 import { extractSf2Preset, type Sf2LazyIndex } from './sf2Parser';
 import { parseWavBuffer } from './wavParser';
+import {
+  compareSampleNamesNatural,
+  findMatchingWavEntriesForNki,
+  parseNoteFromFilename,
+  type KontaktNkiPatch,
+} from './kontaktParser';
 
 export type SampleStreamPersistFn = (
   instrumentId: string,
@@ -607,35 +613,58 @@ export async function extractEntriesAsInstrument(
       sourcePath,
     });
   } else {
-    const allHaveRoot = collected.every((c) => typeof c.meta.rootKey === 'number');
-    if (allHaveRoot) {
-      collected.sort((a, b) => (a.meta.rootKey ?? 60) - (b.meta.rootKey ?? 60));
+    const enriched = collected.map((item) => {
+      const fileStem = item.sourcePath.split(/[\\/]/).pop() || item.meta.name;
+      const detectedRoot =
+        typeof item.meta.rootKey === 'number'
+          ? item.meta.rootKey
+          : parseNoteFromFilename(fileStem);
+      return { ...item, detectedRoot };
+    });
+
+    const withNoteCount = enriched.filter((c) => typeof c.detectedRoot === 'number').length;
+    const useNoteSort = withNoteCount >= Math.max(2, Math.ceil(enriched.length * 0.5));
+
+    if (useNoteSort) {
+      enriched.sort((a, b) => {
+        const ra = a.detectedRoot ?? 999;
+        const rb = b.detectedRoot ?? 999;
+        return ra !== rb ? ra - rb : compareSampleNamesNatural(a.meta.name, b.meta.name);
+      });
+    } else {
+      enriched.sort((a, b) => compareSampleNamesNatural(a.meta.name, b.meta.name));
     }
 
-    collected.forEach((item, idx) => {
-      const { sampleId, meta: smp, sourcePath } = item;
+    const allHaveRoot = enriched.every((c) => typeof c.detectedRoot === 'number');
+
+    enriched.forEach((item, idx) => {
+      const { sampleId, meta: smp, sourcePath, detectedRoot } = item;
       let lowKey = 0;
       let highKey = 127;
-      let rootKey = smp.rootKey ?? options.rootKey;
+      let rootKey = detectedRoot ?? options.rootKey;
 
       if (allHaveRoot) {
-        const prevRoot = idx > 0 ? collected[idx - 1].meta.rootKey ?? 0 : 0;
-        const nextRoot = idx < collected.length - 1 ? collected[idx + 1].meta.rootKey ?? 127 : 127;
+        const prevRoot = idx > 0 ? enriched[idx - 1].detectedRoot ?? 0 : 0;
+        const nextRoot = idx < enriched.length - 1 ? enriched[idx + 1].detectedRoot ?? 127 : 127;
         lowKey = idx === 0 ? 0 : Math.floor((prevRoot + rootKey) / 2) + 1;
-        highKey = idx === collected.length - 1 ? 127 : Math.floor((rootKey + nextRoot) / 2);
+        highKey = idx === enriched.length - 1 ? 127 : Math.floor((rootKey + nextRoot) / 2);
       } else {
-        // Distribute evenly across C2 (36) to C7 (96) with midpoint rootKey (never 0!)
+        // Distribute evenly across C2 (36) to C7 (96) with midpoint rootKey (or detected filename note)
         const rangeStart = 36;
         const rangeEnd = 96;
         const totalSpan = rangeEnd - rangeStart + 1;
-        lowKey = rangeStart + Math.floor((idx * totalSpan) / collected.length);
+        lowKey = rangeStart + Math.floor((idx * totalSpan) / enriched.length);
         const nextLow =
-          idx === collected.length - 1
+          idx === enriched.length - 1
             ? rangeEnd + 1
-            : rangeStart + Math.floor(((idx + 1) * totalSpan) / collected.length);
+            : rangeStart + Math.floor(((idx + 1) * totalSpan) / enriched.length);
         highKey = Math.max(lowKey, Math.min(127, nextLow - 1));
-        rootKey = Math.floor((lowKey + highKey) / 2);
+        rootKey = detectedRoot ?? Math.floor((lowKey + highKey) / 2);
       }
+
+      const defaultLoopStart = Math.floor(smp.numFrames * 0.22);
+      const defaultLoopEnd = Math.max(defaultLoopStart + 1, Math.floor(smp.numFrames * 0.92));
+      const enableAutoLoop = smp.loopEnabled || (options.autoLoop && smp.numFrames > 2048);
 
       zones.push({
         id: `${instrumentId}:z:${idx}`,
@@ -653,9 +682,9 @@ export async function extractEntriesAsInstrument(
         sampleRate: smp.sampleRate,
         channels: smp.channels,
         numFrames: smp.numFrames,
-        loopEnabled: smp.loopEnabled || options.autoLoop,
-        loopStart: smp.loopEnabled ? smp.loopStart : Math.floor(smp.numFrames * 0.25),
-        loopEnd: smp.loopEnabled ? smp.loopEnd : Math.max(1, Math.floor(smp.numFrames * 0.92)),
+        loopEnabled: enableAutoLoop,
+        loopStart: smp.loopEnabled ? smp.loopStart : defaultLoopStart,
+        loopEnd: smp.loopEnabled ? smp.loopEnd : defaultLoopEnd,
         endianness: smp.endianness,
         sourcePath,
       });
@@ -681,4 +710,90 @@ export async function extractEntriesAsInstrument(
   };
 
   return { instrument, parsedSamples };
+}
+
+/**
+ * Extracts a Kontakt `.nki` patch into a playable multi-zone instrument.
+ * Uses explicit `.nki` keyzones/root keys/loops when available, or automatically maps
+ * matched `.wav` samples across the keyboard by detected note name / natural name order
+ * with smooth sustain and loop points enabled.
+ */
+export async function extractKontaktNkiInstrument(
+  patch: KontaktNkiPatch,
+  allEntries: LazyArchiveEntry[],
+  totalNkiCount: number,
+  programNumber: number,
+  options: RawPcmImportOptions,
+  onProgress?: (msg: string) => void,
+  onStreamSample?: SampleStreamPersistFn
+): Promise<{ instrument: SavedInstrument; parsedSamples: Map<string, KorgParsedSample> }> {
+  const matchedWavs = findMatchingWavEntriesForNki(patch, allEntries, totalNkiCount);
+
+  if (matchedWavs.length === 0) {
+    if (patch.hasProtectedSamples) {
+      throw new Error(
+        `باتش Kontakt «${patch.name}» يعتمد على عينات مشفرة (${patch.protectedFormats.join(' / ') || '.ncw/.nkx'}) غير مدعومة داخل المتصفح. جرّب تشغيل ملفات .wav المتوفرة داخل المجلد.`
+      );
+    }
+    throw new Error(
+      `لم يتم العثور على عينات صوتية (.wav) مرتبطة بباتش Kontakt «${patch.name}».`
+    );
+  }
+
+  // Cap huge orchestral packs reasonably to stay safe on mobile RAM
+  const cappedWavs = matchedWavs.slice(0, 64);
+
+  const res = await extractEntriesAsInstrument(
+    cappedWavs,
+    patch.name,
+    programNumber,
+    { ...options, autoLoop: true },
+    onProgress,
+    onStreamSample
+  );
+
+  // If the .nki patch supplied real keyzones / root keys / loops, apply them cleanly!
+  if (patch.zones.length > 0) {
+    const zoneLookup = new Map(
+      patch.zones
+        .filter((z) => z.sampleFilename)
+        .map((z) => [z.sampleFilename.toLowerCase().replace(/\.[^.]+$/, ''), z])
+    );
+
+    const mappedZones = res.instrument.zones.map((z) => {
+      const fileStem = (z.sourcePath?.split(/[\\/]/).pop() || z.name)
+        .toLowerCase()
+        .replace(/\.[^.]+$/, '');
+      const hit = zoneLookup.get(fileStem);
+      if (!hit) return z;
+
+      const safeLoopStart = Math.max(0, Math.min(hit.loopStart, Math.max(0, z.numFrames - 2)));
+      const safeLoopEnd = Math.max(safeLoopStart + 1, Math.min(hit.loopEnd, Math.max(1, z.numFrames - 1)));
+      const useNkiLoop = hit.loopEnabled && hit.loopEnd > hit.loopStart && safeLoopEnd > safeLoopStart;
+
+      return {
+        ...z,
+        name: hit.name || z.name,
+        lowKey: hit.lowKey,
+        highKey: hit.highKey,
+        rootKey: hit.rootKey,
+        lowVel: hit.lowVel,
+        highVel: hit.highVel,
+        loopEnabled: useNkiLoop ? true : z.loopEnabled,
+        loopStart: useNkiLoop ? safeLoopStart : z.loopStart,
+        loopEnd: useNkiLoop ? safeLoopEnd : z.loopEnd,
+      };
+    });
+
+    res.instrument.zones = ensureValidKeyZones(mappedZones, 36, 96);
+  }
+
+  res.instrument.sourceType = 'kontakt-nki';
+  res.instrument.sourceName = patch.sourceFilePath.split(/[\\/]/).pop() || `${patch.name}.nki`;
+  res.instrument.settings = {
+    ...res.instrument.settings,
+    releaseMs: Math.max(res.instrument.settings.releaseMs, 380),
+  };
+
+  return res;
 }

@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  AudioWaveform,
   Bluetooth,
   ChevronDown,
   ChevronUp,
@@ -36,14 +37,22 @@ import {
   Zap,
 } from 'lucide-react';
 import { JuzisoundAudioEngine } from './engine/audioEngine';
+import { SoloStageAudioEngine } from './engine/soloStageEngine';
 import {
   buildLoadedInstrumentInMemory,
   DEFAULT_INSTRUMENT_SETTINGS,
   extractEntriesAsInstrument,
   extractKmpInstrument,
+  extractKontaktNkiInstrument,
   extractPcgProgramInstrument,
   extractSf2Instrument,
 } from './engine/importer';
+import type { KontaktNkiPatch } from './engine/kontaktParser';
+import {
+  extractInstrumentFilePreset,
+  type InstrumentLazyIndex,
+  type InstrumentPresetItem,
+} from './engine/instrumentParser';
 import { MidiManager } from './engine/midiManager';
 import {
   BleMidiManager,
@@ -100,10 +109,15 @@ import type {
 } from './types/sampler';
 import { LibraryInspectorPanel } from './components/LibraryInspectorPanel';
 import { LiveKeyboard } from './components/LiveKeyboard';
+import { TashreeqPanel } from './components/TashreeqPanel';
 import { OfflineBadge, PWAInstallButton } from './components/PWAInstallButton';
 import { formatKronosBankSlot, QuickKeypad } from './components/QuickKeypad';
 import { SetBrowserPanel } from './components/SetBrowserPanel';
+import { SoloStagePanel } from './components/SoloStagePanel';
+import { AiTaqsimModal } from './components/AiTaqsimModal';
 import { BleMidiModal } from './components/BleMidiModal';
+import { TaqsimSliceEngine, type TaqsimSliceTelemetry } from './engine/taqsimSliceEngine';
+import { listTaqsimPacks, type TaqsimPackRecord } from './engine/taqsimSliceDB';
 import { VolumeHudOverlay, type VolumeHudChannel } from './components/VolumeHudOverlay';
 import { VoiceInspectorModal } from './components/VoiceInspectorModal';
 import { VUMeterCanvas } from './components/VUMeterCanvas';
@@ -121,7 +135,7 @@ import {
 } from './types/voiceDsp';
 import { useI18n } from './i18n/translations';
 
-type WorkspaceView = 'live' | 'fx' | 'browser' | 'library';
+type WorkspaceView = 'live' | 'solo-stage' | 'fx' | 'browser' | 'library';
 
 const APP_VERSION = '1.0.13';
 
@@ -158,13 +172,108 @@ export default function App() {
   }
   const engine = engineRef.current;
 
+  const soloEngineRef = useRef<SoloStageAudioEngine | null>(null);
+  if (!soloEngineRef.current) {
+    soloEngineRef.current = new SoloStageAudioEngine(() => engine.getAudioContext());
+  }
+  const soloEngine = soloEngineRef.current;
+
   const midiRef = useRef<MidiManager | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
 
   const [view, setView] = useState<WorkspaceView>('live');
+  const viewRef = useRef<WorkspaceView>('live');
+  useEffect(() => {
+    viewRef.current = view;
+    if (view !== 'solo-stage') {
+      soloEngine.allNotesOff();
+    }
+  }, [soloEngine, view]);
   const [hideAllBars, setHideAllBars] = useState<boolean>(false);
   const [bleModalOpen, setBleModalOpen] = useState<boolean>(false);
+  const [aiTaqsimOpen, setAiTaqsimOpen] = useState<boolean>(false);
   const bleMidiRef = useRef<BleMidiManager | null>(null);
+  const tashreeqCentsRef = useRef<number[]>(new Array(12).fill(0));
+  const taqsimSliceEngineRef = useRef<TaqsimSliceEngine | null>(null);
+  const [taqsimPacks, setTaqsimPacks] = useState<TaqsimPackRecord[]>([]);
+  const [selectedTaqsimPackId, setSelectedTaqsimPackId] = useState<string | null>(null);
+  const [taqsimTelemetry, setTaqsimTelemetry] = useState<TaqsimSliceTelemetry>({
+    stage: 'idle',
+    sessionActive: false,
+    simulationActive: false,
+    simStepLabel: '',
+    activePadInstrumentId: null,
+    activePackId: null,
+    activePackName: '',
+    activeSliceIndex: null,
+    bankNoteCount: 0,
+    bankNoteLabels: [],
+    samplerBaseHz: 0,
+    samplerBaseNoteName: '--',
+    samplerQualityPct: 0,
+    maxAppliedShiftSemitones: 0,
+    detectedMaqamAr: 'بياتي',
+    detectedMaqamEn: 'Bayati',
+    transcribedNotes: [],
+    echoNotes: [],
+    improvNotes: [],
+    activePlayingNoteName: '',
+    playingPart: 'none',
+    cursorSec: 0,
+    totalDurationSec: 0,
+    introEndSec: 0,
+    turnCount: 0,
+    listening: false,
+    rms: 0,
+    outputLevel: 0,
+    silenceThreshold: 0.022,
+    silenceElapsedMs: 0,
+    detectedHz: 0,
+    detectedNoteName: '--',
+    singerRestingHz: 0,
+    singerRestingNoteName: '--',
+    lastPitchShiftSemitones: 0,
+    lastPlaybackRate: 1,
+    statusText: 'جاهز — اضغط تشغيل المقدمة أو تجربة المحاكاة',
+    error: null,
+  });
+
+  // Load saved original-audio Taqsim packs immediately so pinned main-screen Pads work at launch
+  useEffect(() => {
+    let active = true;
+    void listTaqsimPacks().then((rows) => {
+      if (!active) return;
+      setTaqsimPacks(rows);
+      if (rows.length > 0) {
+        setSelectedTaqsimPackId((prev) =>
+          prev && rows.some((r) => r.id === prev) ? prev : rows[0].id
+        );
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const taqsimPacksByInstId = useMemo(() => {
+    const map: Record<string, TaqsimPackRecord> = {};
+    for (const pack of taqsimPacks) {
+      if (pack.assignedInstrumentId) {
+        map[pack.assignedInstrumentId] = pack;
+      }
+    }
+    return map;
+  }, [taqsimPacks]);
+
+  const handleToggleTaqsimPad = useCallback(
+    (inst: SavedInstrument, pack: TaqsimPackRecord) => {
+      const sliceEngine = taqsimSliceEngineRef.current;
+      if (!sliceEngine) return;
+      setSelectedTaqsimPackId(pack.id);
+      sliceEngine.toggleSession(inst.id, pack);
+    },
+    []
+  );
   const [bleState, setBleState] = useState<BleMidiState>(() => ({
     supported: isNativeCapacitorBleAvailable() || isWebBluetoothSupported() || isIosNativeBleMidiAvailable(),
     isNativeBle: isNativeCapacitorBleAvailable(),
@@ -198,6 +307,9 @@ export default function App() {
   const [masterVolume, setMasterVolume] = useState(0.85);
   const [settings, setSettings] = useState<InstrumentSettings>({ ...DEFAULT_INSTRUMENT_SETTINGS });
   const [tashreeqCents, setTashreeqCents] = useState<number[]>(() => new Array(12).fill(0));
+  useEffect(() => {
+    tashreeqCentsRef.current = tashreeqCents;
+  }, [tashreeqCents]);
   const [activeNotes, setActiveNotes] = useState<Set<number>>(new Set());
   const [superArtEnabled, setSuperArtEnabled] = useState(false);
   const [modWheelActive, setModWheelActive] = useState(false);
@@ -624,6 +736,10 @@ export default function App() {
         showToast(tRef.current.toastSplitPointSet(midiToNoteName(clamped)));
         return;
       }
+      if (viewRef.current === 'solo-stage') {
+        soloEngine.noteOn(note, velocity);
+        return;
+      }
       engine.noteOn(note, velocity);
       setActiveNotes((prev) => {
         const next = new Set(prev);
@@ -631,11 +747,15 @@ export default function App() {
         return next;
       });
     },
-    [cacheInstrument, engine, showToast]
+    [cacheInstrument, engine, showToast, soloEngine]
   );
 
   const handleNoteOff = useCallback(
     (note: number) => {
+      if (viewRef.current === 'solo-stage') {
+        soloEngine.noteOff(note);
+        return;
+      }
       engine.noteOff(note);
       setActiveNotes((prev) => {
         if (!prev.has(note)) return prev;
@@ -644,7 +764,7 @@ export default function App() {
         return next;
       });
     },
-    [engine]
+    [engine, soloEngine]
   );
 
   const handleNoteOnRef = useRef(handleNoteOn);
@@ -685,7 +805,13 @@ export default function App() {
     const midi = new MidiManager({
       onNoteOn: (note, vel) => handleNoteOnRef.current(note, vel),
       onNoteOff: (note) => handleNoteOffRef.current(note),
-      onPitchBend: (norm) => engine.setPitchBend(norm),
+      onPitchBend: (norm) => {
+        if (viewRef.current === 'solo-stage') {
+          soloEngine.setExternalPitchBend(norm);
+        } else {
+          engine.setPitchBend(norm);
+        }
+      },
       onModulation: (norm) => {
         engine.setModulation(norm);
         setModWheelActive(norm >= 0.45);
@@ -730,7 +856,15 @@ export default function App() {
     );
     bleMidiRef.current = bleMidi;
 
+    const taqsim = new TaqsimSliceEngine(
+      () => engine.getAudioContext(),
+      (next) => setTaqsimTelemetry(next)
+    );
+    taqsimSliceEngineRef.current = taqsim;
+
     return () => {
+      taqsim.dispose();
+      taqsimSliceEngineRef.current = null;
       bleMidi.dispose();
       midi.dispose();
     };
@@ -1532,6 +1666,70 @@ export default function App() {
       }
     });
 
+  const handleAuditionNki = (patch: KontaktNkiPatch, entries: LazyArchiveEntry[], totalNkiCount: number) =>
+    runImport(async () => {
+      const { instrument, parsedSamples } = await extractKontaktNkiInstrument(
+        patch, entries, totalNkiCount, 0, rawOptions, setBusyMessage
+      );
+      finishAudition(patch.id, instrument, parsedSamples);
+    });
+
+  const handleLoadLiveNki = (patch: KontaktNkiPatch, entries: LazyArchiveEntry[], totalNkiCount: number) =>
+    runImport(async () => {
+      const { instrument, parsedSamples } = await extractKontaktNkiInstrument(
+        patch, entries, totalNkiCount, 0, rawOptions, setBusyMessage
+      );
+      finishPreview(instrument, parsedSamples);
+    });
+
+  const handleSaveNki = (patch: KontaktNkiPatch, entries: LazyArchiveEntry[], totalNkiCount: number) =>
+    runImport(async () => {
+      await requestPersistentStorage();
+      const progNum = await getNextProgramNumber();
+      const saver = createStreamingSampleSaver();
+      try {
+        const { instrument, parsedSamples } = await extractKontaktNkiInstrument(
+          patch, entries, totalNkiCount, progNum, rawOptions, setBusyMessage, saver.streamFn
+        );
+        await finishSave(instrument, parsedSamples);
+      } catch (err) {
+        await saver.rollback();
+        throw err;
+      }
+    });
+
+  const handleAuditionInstrumentFile = (instIndex: InstrumentLazyIndex, preset: InstrumentPresetItem) =>
+    runImport(async () => {
+      const { instrument, parsedSamples } = await extractInstrumentFilePreset(
+        instIndex, preset, 0, rawOptions, setBusyMessage
+      );
+      finishAudition(preset.id, instrument, parsedSamples);
+    });
+
+  const handleLoadLiveInstrumentFile = (instIndex: InstrumentLazyIndex, preset: InstrumentPresetItem) =>
+    runImport(async () => {
+      const { instrument, parsedSamples } = await extractInstrumentFilePreset(
+        instIndex, preset, 0, rawOptions, setBusyMessage
+      );
+      finishPreview(instrument, parsedSamples);
+    });
+
+  const handleSaveInstrumentFile = (instIndex: InstrumentLazyIndex, preset: InstrumentPresetItem) =>
+    runImport(async () => {
+      await requestPersistentStorage();
+      const progNum = await getNextProgramNumber();
+      const saver = createStreamingSampleSaver();
+      try {
+        const { instrument, parsedSamples } = await extractInstrumentFilePreset(
+          instIndex, preset, progNum, rawOptions, setBusyMessage, saver.streamFn
+        );
+        await finishSave(instrument, parsedSamples);
+      } catch (err) {
+        await saver.rollback();
+        throw err;
+      }
+    });
+
   const handleDeleteInstrument = async (id: string) => {
     instrumentCacheRef.current.delete(id);
     await deleteInstrument(id);
@@ -1819,6 +2017,53 @@ export default function App() {
               <span className="hidden lg:inline">{t.superArt}</span>
             </button>
 
+            {/* SOLO STAGE Button (SWAM-Style Expressive Solo Stage) */}
+            <button
+              type="button"
+              onClick={() => setView(view === 'solo-stage' ? 'live' : 'solo-stage')}
+              title={t.soloStageTitle}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                view === 'solo-stage'
+                  ? 'bg-gradient-to-b from-[#0E7490] to-[#083344] border-[#67E8F9] text-[#ECFEFF] shadow-[0_0_14px_rgba(34,211,238,0.65)]'
+                  : 'bg-gradient-to-b from-[#0B1D26] to-[#071117] border-[#1E6078] text-[#67E8F9] hover:border-[#22D3EE]'
+              }`}
+            >
+              <Music2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.soloStageBtn}</span>
+            </button>
+
+            {/* AI Live Taqsim & Style Companion Button */}
+            <button
+              type="button"
+              onClick={() => setAiTaqsimOpen(true)}
+              title={t.aiTaqsimTitle}
+              className={`flex items-center gap-1 h-9 landscape:h-8 px-2.5 rounded border text-[11px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer transition-all ${
+                taqsimTelemetry.stage === 'intro'
+                  ? 'bg-gradient-to-b from-[#FEF08A] via-[#F59E0B] to-[#B45309] border-[#FFFBEB] text-[#090704] shadow-[0_0_14px_rgba(245,158,11,0.75)]'
+                  : taqsimTelemetry.stage === 'replying'
+                    ? 'bg-gradient-to-b from-[#06B6D4] to-[#0E7490] border-[#A5F3FC] text-[#041319] shadow-[0_0_14px_rgba(34,211,238,0.65)]'
+                    : taqsimTelemetry.stage === 'listening'
+                      ? 'bg-gradient-to-b from-[#065F46] to-[#064E3B] border-[#34D399] text-[#A7F3D0] shadow-[0_0_12px_rgba(52,211,153,0.6)]'
+                      : aiTaqsimOpen
+                        ? 'bg-gradient-to-b from-[#0E7490] to-[#083344] border-[#67E8F9] text-[#ECFEFF] shadow-[0_0_12px_rgba(34,211,238,0.55)]'
+                        : 'bg-gradient-to-b from-[#171B22] to-[#0C0F14] border-[#3B5970] text-[#7DD3FC] hover:border-[#22D3EE]'
+              }`}
+            >
+              <AudioWaveform className="w-3.5 h-3.5 shrink-0" />
+              <span>{t.aiTaqsimBtn}</span>
+              {taqsimTelemetry.stage !== 'idle' && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full animate-pulse ${
+                    taqsimTelemetry.stage === 'intro'
+                      ? 'bg-[#090704]'
+                      : taqsimTelemetry.stage === 'listening'
+                        ? 'bg-[#34D399]'
+                        : 'bg-[#ECFEFF]'
+                  }`}
+                />
+              )}
+            </button>
+
             {/* FX Button */}
             <button
               type="button"
@@ -1933,9 +2178,105 @@ export default function App() {
         )}
 
         {/* ===== VIEW 1: KORG KRONOS SET LIST LIVE STAGE ===== */}
-        {view === 'live' && (
+        {view === 'live' && (() => {
+          const showTaqsimBar =
+            taqsimTelemetry.sessionActive ||
+            Boolean(taqsimTelemetry.error) ||
+            taqsimPacks.length > 0;
+
+          const formatSec = (s: number) => {
+            const total = Math.max(0, Math.floor(s || 0));
+            return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+          };
+
+          const taqsimTopControl = showTaqsimBar ? (
+            <div
+              className={`h-9 landscape:h-[38px] rounded-md border px-2 flex items-center justify-between gap-2 text-[11px] font-bold transition-colors min-w-0 ${
+                taqsimTelemetry.error
+                  ? 'border-[#F87171] bg-[#240B0B] text-[#FCA5A5]'
+                  : taqsimTelemetry.stage === 'intro'
+                    ? 'border-[#FDE047] bg-[#2D1D06] text-[#FEF08A]'
+                    : taqsimTelemetry.stage === 'listening'
+                      ? 'border-[#34D399] bg-[#062B20] text-[#A7F3D0]'
+                      : taqsimTelemetry.stage === 'replying'
+                        ? 'border-[#22D3EE] bg-[#062636] text-[#ECFEFF]'
+                        : 'border-[#2A3D4D] bg-[#0A1118] text-[#94A3B8]'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 border transition-all duration-75 ${
+                    taqsimTelemetry.outputLevel > 0.08
+                      ? 'bg-[#FDE047] border-white shadow-[0_0_8px_#FDE047]'
+                      : taqsimTelemetry.listening
+                        ? 'bg-[#34D399] border-[#A7F3D0] animate-pulse'
+                        : 'bg-[#1F2937] border-[#4B5563]'
+                  }`}
+                />
+                <span className="truncate text-[10px] sm:text-[11px]">
+                  {taqsimTelemetry.statusText}
+                </span>
+                {taqsimTelemetry.totalDurationSec > 0 && (
+                  <span
+                    dir="ltr"
+                    className="font-mono text-[9px] sm:text-[10px] text-[#94A3B8] shrink-0 hidden sm:inline"
+                  >
+                    {formatSec(taqsimTelemetry.cursorSec)}/{formatSec(taqsimTelemetry.totalDurationSec)}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {taqsimTelemetry.sessionActive &&
+                  !taqsimTelemetry.simulationActive &&
+                  (taqsimTelemetry.stage === 'intro' || taqsimTelemetry.stage === 'replying') && (
+                    <button
+                      type="button"
+                      onClick={() => taqsimSliceEngineRef.current?.switchToListening()}
+                      className="h-6 px-2 rounded border border-[#34D399] bg-[#064E3B] text-[#A7F3D0] hover:bg-[#047857] text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
+                    >
+                      {lang === 'en' ? 'Listen' : 'استماع'}
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sliceEngine = taqsimSliceEngineRef.current;
+                    if (!sliceEngine) return;
+                    if (taqsimTelemetry.sessionActive) {
+                      sliceEngine.stopSession();
+                      return;
+                    }
+                    const pack =
+                      taqsimPacks.find((p) => p.id === selectedTaqsimPackId) ??
+                      taqsimPacks[0] ??
+                      null;
+                    sliceEngine.toggleSession(
+                      pack?.assignedInstrumentId ?? activeInstrumentId,
+                      pack
+                    );
+                  }}
+                  className={`h-6 px-2.5 rounded border text-[10px] font-extrabold cursor-pointer whitespace-nowrap ${
+                    taqsimTelemetry.sessionActive
+                      ? 'border-[#F87171] bg-[#7F1D1D] text-white'
+                      : 'border-[#22D3EE] bg-[#083344] text-[#A5F3FC] hover:bg-[#0E7490] hover:text-white'
+                  }`}
+                >
+                  {taqsimTelemetry.sessionActive
+                    ? t.aiTaqsimStopMawwalBtn
+                    : lang === 'en'
+                      ? 'Play Intro'
+                      : 'تشغيل المقدمة'}
+                </button>
+              </div>
+            </div>
+          ) : undefined;
+
+          return (
           <div className="flex-1 min-h-0 flex flex-col gap-1.5 overflow-hidden">
-            {/* Bank Tabs + Optional Tashreeq + 16 Vibrant Color-Coded 3D Slots */}
+            {/* Floating fallback bar when all bars are hidden so active Taqsim stays controllable */}
+            {hideAllBars && taqsimTopControl}
+
+            {/* Bank Tabs (with integrated AI Taqsim control beside U-A..U-D) + Optional Tashreeq + 16 Vibrant Slots */}
             <QuickKeypad
               instruments={instruments}
               activeInstrumentId={activeInstrumentId}
@@ -1948,6 +2289,10 @@ export default function App() {
               onSelectInstrument={(id) => void selectSavedInstrument(id)}
               onSetSlotColor={(inst, color) => void handleSetSlotColor(inst, color)}
               onEditInstrument={(inst) => openVoiceInspector(inst, 'upper')}
+              taqsimPacksByInstId={taqsimPacksByInstId}
+              taqsimTelemetry={taqsimTelemetry}
+              onToggleTaqsimPad={handleToggleTaqsimPad}
+              topControlSlot={taqsimTopControl}
             />
 
             {/* Bottom Keyboard Dock (hidden when showKeys is false or all bars are hidden so 4x4 grid fills 100% height!) */}
@@ -2317,6 +2662,15 @@ export default function App() {
                   </div>
                 )}
 
+                <div className="px-1.5 pt-1 pb-0.5 bg-[#0A0A0E] border-t border-[#32333B]">
+                  <TashreeqPanel
+                    compact
+                    tashreeqCents={tashreeqCents}
+                    onToggleNote={handleToggleTashreeq}
+                    onResetAll={handleResetTashreeq}
+                  />
+                </div>
+
                 <LiveKeyboard
                   baseMidi={48}
                   numKeys={25}
@@ -2332,7 +2686,8 @@ export default function App() {
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* ===== VIEW 2: INDEPENDENT FX & ENGINE CONTROL PAGE ===== */}
         {view === 'fx' && (
@@ -3014,6 +3369,17 @@ export default function App() {
           </section>
         )}
 
+        {/* ===== VIEW 1B: SWAM-STYLE EXPRESSIVE SOLO STAGE ===== */}
+        {view === 'solo-stage' && (
+          <SoloStagePanel
+            soloEngine={soloEngine}
+            getAudioContext={() => engine.getAudioContext()}
+            tashreeqCents={tashreeqCents}
+            onCloseToLive={() => setView('live')}
+            onNotify={showToast}
+          />
+        )}
+
         {/* ===== VIEW 3: SET BROWSER (KEPT ALWAYS MOUNTED SO OPENED SETS NEVER DISAPPEAR) ===== */}
         <div className={view === 'browser' ? 'block' : 'hidden'}>
           <SetBrowserPanel
@@ -3030,6 +3396,12 @@ export default function App() {
             onAuditionSf2={handleAuditionSf2}
             onLoadLiveSf2={handleLoadLiveSf2}
             onSaveSf2={handleSaveSf2}
+            onAuditionInstrumentFile={handleAuditionInstrumentFile}
+            onLoadLiveInstrumentFile={handleLoadLiveInstrumentFile}
+            onSaveInstrumentFile={handleSaveInstrumentFile}
+            onAuditionNki={handleAuditionNki}
+            onLoadLiveNki={handleLoadLiveNki}
+            onSaveNki={handleSaveNki}
             onAuditionSamples={handleAuditionSamples}
             onLoadLiveSamples={handleLoadLiveSamples}
             onSaveSamples={handleSaveSamples}
@@ -3286,6 +3658,22 @@ export default function App() {
         onRenameInstrument={(inst, newName) => void handleInlineRenameInstrument(inst, newName)}
         onClose={() => setInspectorTarget(null)}
       />
+
+      {taqsimSliceEngineRef.current && (
+        <AiTaqsimModal
+          open={aiTaqsimOpen}
+          onClose={() => setAiTaqsimOpen(false)}
+          engine={taqsimSliceEngineRef.current}
+          telemetry={taqsimTelemetry}
+          packs={taqsimPacks}
+          selectedPackId={selectedTaqsimPackId}
+          onSelectPackId={setSelectedTaqsimPackId}
+          onPacksChange={setTaqsimPacks}
+          instruments={instruments}
+          activeInstrumentId={activeInstrumentId}
+          onToast={(msg) => showToast(msg)}
+        />
+      )}
 
       <OfflineBadge />
     </div>

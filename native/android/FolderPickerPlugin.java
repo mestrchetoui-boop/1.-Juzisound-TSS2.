@@ -46,6 +46,15 @@ public class FolderPickerPlugin extends Plugin {
             || lower.endsWith(".prf")
             || lower.endsWith(".kst")
             || lower.endsWith(".sf2")
+            || lower.endsWith(".instrument")
+            || lower.endsWith(".nki")
+            || lower.endsWith(".nkm")
+            || lower.endsWith(".ncw")
+            || lower.endsWith(".nkx")
+            || lower.endsWith(".aif")
+            || lower.endsWith(".aiff")
+            || lower.endsWith(".ogg")
+            || lower.endsWith(".mp3")
             || lower.endsWith(".zip")
             || lower.endsWith(".set");
     }

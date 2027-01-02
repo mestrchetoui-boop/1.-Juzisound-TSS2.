@@ -14,11 +14,69 @@ export interface RandomAccessFileSource {
   slice: (start: number, end: number) => Promise<ArrayBuffer>;
 }
 
+function readBlobSliceWithFileReader(blob: Blob): Promise<ArrayBuffer> {
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+      else reject(new Error('FileReader did not return an ArrayBuffer.'));
+    };
+    reader.onerror = () => reject(reader.error || new Error('FileReader failed on slice.'));
+    reader.onabort = () => reject(new Error('FileReader aborted on slice.'));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 export function createFileRandomAccessSource(file: File): RandomAccessFileSource {
+  let cachedObjectUrl: string | null = null;
+  const getObjectUrl = () => {
+    if (!cachedObjectUrl) cachedObjectUrl = URL.createObjectURL(file);
+    return cachedObjectUrl;
+  };
+
   return {
     name: file.name,
     size: file.size,
-    slice: (start: number, end: number) => file.slice(start, end).arrayBuffer(),
+    slice: async (start: number, end: number): Promise<ArrayBuffer> => {
+      const safeStart = Math.max(0, Math.floor(start));
+      const safeEnd = Math.min(file.size, Math.max(safeStart, Math.floor(end)));
+      const expectedLen = safeEnd - safeStart;
+      if (expectedLen <= 0) return new ArrayBuffer(0);
+      const sliced = file.slice(safeStart, safeEnd);
+
+      try {
+        const buf = await new Response(sliced).arrayBuffer();
+        if (buf.byteLength === expectedLen || (buf.byteLength > 0 && safeEnd === file.size)) {
+          return buf;
+        }
+      } catch {
+        // fall through
+      }
+      try {
+        const buf = await sliced.arrayBuffer();
+        if (buf.byteLength === expectedLen || (buf.byteLength > 0 && safeEnd === file.size)) {
+          return buf;
+        }
+      } catch {
+        // fall through
+      }
+      try {
+        const buf = await readBlobSliceWithFileReader(sliced);
+        if (buf.byteLength === expectedLen || (buf.byteLength > 0 && safeEnd === file.size)) {
+          return buf;
+        }
+      } catch {
+        // fall through
+      }
+      const res = await fetch(getObjectUrl(), {
+        headers: { Range: `bytes=${safeStart}-${safeEnd - 1}` },
+      });
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        return buf.byteLength === expectedLen ? buf : buf.slice(safeStart, safeEnd);
+      }
+      throw new Error(`Failed to read archive byte range [${safeStart}..${safeEnd}]`);
+    },
   };
 }
 

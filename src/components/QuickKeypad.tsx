@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Palette, Pencil } from 'lucide-react';
+import { AudioWaveform, ChevronLeft, ChevronRight, Mic, Palette, Pencil, Sparkles } from 'lucide-react';
 import { useI18n } from '../i18n/translations';
 import type { KronosSlotColor, SavedInstrument } from '../types/sampler';
+import type { TaqsimPackRecord } from '../engine/taqsimSliceDB';
+import type { TaqsimSliceTelemetry } from '../engine/taqsimSliceEngine';
 import { TashreeqPanel } from './TashreeqPanel';
 
 export const KRONOS_SLOTS_PER_BANK = 16; // 4x4 Landscape / 2x8 Portrait
@@ -125,6 +127,11 @@ interface QuickKeypadProps {
   onSelectInstrument: (id: string) => void;
   onSetSlotColor: (inst: SavedInstrument, color: KronosSlotColor) => void;
   onEditInstrument: (inst: SavedInstrument) => void;
+  taqsimPacksByInstId?: Record<string, TaqsimPackRecord>;
+  taqsimTelemetry?: TaqsimSliceTelemetry;
+  onToggleTaqsimPad?: (inst: SavedInstrument, pack: TaqsimPackRecord) => void;
+  /** Compact AI Taqsim live control bar placed right beside the U-A..U-D bank tabs */
+  topControlSlot?: React.ReactNode;
 }
 
 /**
@@ -145,6 +152,10 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
   onSelectInstrument,
   onSetSlotColor,
   onEditInstrument,
+  taqsimPacksByInstId,
+  taqsimTelemetry,
+  onToggleTaqsimPad,
+  topControlSlot,
 }) => {
   const { t, isRtl } = useI18n();
   const [bankIndex, setBankIndex] = useState(0);
@@ -285,6 +296,13 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
           </button>
         </div>
 
+        {/* Integrated Compact AI Taqsim Live Control Strip right beside U-A..U-D bank tabs */}
+        {topControlSlot && (
+          <div className="shrink-0 min-w-0 max-w-full landscape:max-w-[46%] lg:max-w-[48%]">
+            {topControlSlot}
+          </div>
+        )}
+
         {/* Integrated Compact 1-Octave Tashreeq (hidden visually when showScale is false; tuning stays active in engine!) */}
         {showScale && (
           <div className="landscape:w-[320px] xl:w-[360px] shrink-0">
@@ -333,6 +351,19 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
               );
             }
 
+            const pinnedPack = inst ? taqsimPacksByInstId?.[inst.id] : undefined;
+            const isPadSessionActive =
+              !!pinnedPack &&
+              !!taqsimTelemetry?.sessionActive &&
+              taqsimTelemetry.activePadInstrumentId === inst.id;
+            const padStage = isPadSessionActive ? taqsimTelemetry?.stage : 'idle';
+            const padRmsPct = isPadSessionActive
+              ? Math.min(100, Math.round(((taqsimTelemetry?.rms ?? 0) / 0.12) * 100))
+              : 0;
+            const padOutPct = isPadSessionActive
+              ? Math.min(100, Math.round((taqsimTelemetry?.outputLevel ?? 0) * 100))
+              : 0;
+
             return (
               <div key={slotNumber} className="relative h-full min-h-[38px]">
                 <button
@@ -343,17 +374,35 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
                   }}
                   title={`${getKronosBankCode(bankIndex)} ${slotStr} — ${inst.name}`}
                   style={{
-                    background: theme.tileBg,
-                    borderColor: isSelected ? '#ffffff' : theme.border,
+                    background: isPadSessionActive
+                      ? padStage === 'listening'
+                        ? 'linear-gradient(180deg, #065F46 0%, #047857 52%, #06281E 100%)'
+                        : padStage === 'intro'
+                          ? 'linear-gradient(180deg, #B45309 0%, #78350F 55%, #2D1605 100%)'
+                          : 'linear-gradient(180deg, #0E7490 0%, #083344 55%, #04131A 100%)'
+                      : theme.tileBg,
+                    borderColor: isPadSessionActive
+                      ? padStage === 'listening'
+                        ? '#6EE7B7'
+                        : padStage === 'intro'
+                          ? '#FDE047'
+                          : '#67E8F9'
+                      : isSelected
+                        ? '#ffffff'
+                        : theme.border,
                   }}
-                  className={`w-full h-full rounded-lg border-[1.5px] px-2.5 sm:px-3 py-1 flex flex-col items-center justify-center text-center cursor-pointer overflow-hidden ${
-                    isSelected ? 'kronos-slot-active z-10' : 'kronos-slot-3d hover:brightness-110'
+                  className={`w-full h-full rounded-lg border-[1.5px] px-2.5 sm:px-3 py-1 flex flex-col items-center justify-center text-center cursor-pointer overflow-hidden transition-all ${
+                    isPadSessionActive
+                      ? 'z-10 shadow-[0_0_20px_rgba(52,211,153,0.55)] ring-2 ring-white/40'
+                      : isSelected
+                        ? 'kronos-slot-active z-10'
+                        : 'kronos-slot-3d hover:brightness-110'
                   }`}
                 >
                   {/* Top Corner Slot Number (000..015) */}
                   <span
                     dir="ltr"
-                    style={{ color: isSelected ? '#fef9c3' : theme.slotText }}
+                    style={{ color: isSelected || isPadSessionActive ? '#fef9c3' : theme.slotText }}
                     className="absolute top-1 left-2 font-mono text-[10px] sm:text-[11px] font-extrabold leading-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
                   >
                     {slotStr}
@@ -370,6 +419,104 @@ export const QuickKeypad: React.FC<QuickKeypadProps> = ({
                   >
                     {inst.name}
                   </span>
+
+                  {/* Live 3-Stage Original-Audio AI Taqsim Badge & Meters */}
+                  {pinnedPack && (
+                    <div className="mt-1 flex flex-col items-center gap-0.5 w-full max-w-[92%]">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (onToggleTaqsimPad) {
+                            onToggleTaqsimPad(inst, pinnedPack);
+                          }
+                        }}
+                        title={isPadSessionActive ? t.aiTaqsimPadTapToStop : t.aiTaqsimPadTapToStart}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold border whitespace-nowrap max-w-full truncate cursor-pointer transition-transform hover:scale-105 ${
+                          padStage === 'listening'
+                            ? 'bg-[#022C22]/95 border-[#6EE7B7] text-[#A7F3D0] animate-pulse'
+                            : padStage === 'intro'
+                              ? 'bg-[#3B1F04]/95 border-[#FDE047] text-[#FEF08A]'
+                              : padStage === 'replying'
+                                ? 'bg-[#042F3E]/95 border-[#67E8F9] text-[#ECFEFF]'
+                                : 'bg-black/70 border-[#22D3EE] text-[#A5F3FC]'
+                        }`}
+                      >
+                        {padStage === 'listening' ? (
+                          <Mic className="w-2.5 h-2.5 shrink-0" />
+                        ) : padStage === 'intro' ? (
+                          <AudioWaveform className="w-2.5 h-2.5 shrink-0" />
+                        ) : (
+                          <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {padStage === 'intro'
+                            ? t.aiTaqsimStageIntro
+                            : padStage === 'listening'
+                              ? `${t.aiTaqsimStageListening}${
+                                  taqsimTelemetry?.detectedNoteName &&
+                                  taqsimTelemetry.detectedNoteName !== '--'
+                                    ? ` · ${taqsimTelemetry.detectedNoteName}`
+                                    : ''
+                                }`
+                              : padStage === 'replying'
+                                ? t.aiTaqsimStageReplying
+                                : `${t.aiTaqsimPadBadge} · ${pinnedPack.name}`}
+                        </span>
+                      </button>
+
+                      {(padStage === 'intro' || padStage === 'replying') && (
+                        <div className="w-full flex items-center gap-1.5 px-0.5">
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full shrink-0 border transition-all duration-75 ${
+                              padOutPct > 8
+                                ? 'bg-[#FDE047] border-white shadow-[0_0_10px_#FDE047,0_0_16px_#F59E0B] scale-110'
+                                : 'bg-[#1F2937] border-[#4B5563]'
+                            }`}
+                          />
+                          <div className="flex-1 h-2 rounded-full bg-black/55 overflow-hidden border border-white/25">
+                            <div
+                              style={{ width: `${Math.max(4, padOutPct)}%` }}
+                              className="h-full bg-gradient-to-r from-[#22C55E] via-[#FDE047] to-[#EF4444] transition-all duration-75"
+                            />
+                          </div>
+                          {taqsimTelemetry?.singerRestingNoteName &&
+                            taqsimTelemetry.singerRestingNoteName !== '--' &&
+                            padStage === 'replying' && (
+                              <span
+                                dir="ltr"
+                                className="font-mono text-[9px] font-extrabold text-[#FEF08A] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] shrink-0"
+                              >
+                                {taqsimTelemetry.singerRestingNoteName}
+                              </span>
+                            )}
+                        </div>
+                      )}
+
+                      {padStage === 'listening' && (
+                        <div className="w-full h-1.5 rounded-full bg-black/50 overflow-hidden border border-[#6EE7B7]/40">
+                          <div
+                            style={{ width: `${Math.max(8, padRmsPct)}%` }}
+                            className="h-full bg-gradient-to-r from-[#34D399] via-[#A7F3D0] to-[#FDE047] transition-all duration-75"
+                          />
+                        </div>
+                      )}
+
+                      {(isPadSessionActive ||
+                        (taqsimTelemetry?.error &&
+                          taqsimTelemetry.activePadInstrumentId === inst.id)) && (
+                        <div
+                          className={`w-full truncate text-center text-[8px] sm:text-[9px] font-bold leading-tight px-1 rounded ${
+                            taqsimTelemetry?.error
+                              ? 'bg-[#450A0A]/85 text-[#FECACA]'
+                              : 'bg-black/45 text-[#FEF9C3]'
+                          }`}
+                        >
+                          {taqsimTelemetry?.statusText}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </button>
 
                 {/* Per-Slot Voice Inspector (Pencil) & Color Picker Triggers */}

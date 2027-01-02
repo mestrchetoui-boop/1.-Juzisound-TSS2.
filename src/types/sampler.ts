@@ -2,7 +2,15 @@ export type Endianness = 'be' | 'le';
 
 export type PlayMode = 'mono' | 'poly';
 
-export type SampleSourceType = 'korg-pcg' | 'korg-kmp' | 'korg-ksf' | 'korg-pcm' | 'wav' | 'sf2';
+export type SampleSourceType =
+  | 'korg-pcg'
+  | 'korg-kmp'
+  | 'korg-ksf'
+  | 'korg-pcm'
+  | 'kontakt-nki'
+  | 'instrument-file'
+  | 'wav'
+  | 'sf2';
 
 export interface ZoneMetadata {
   id: string;

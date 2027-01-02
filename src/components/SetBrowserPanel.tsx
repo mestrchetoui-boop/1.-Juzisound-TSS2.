@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   FolderOpen,
   HardDriveDownload,
@@ -34,6 +35,18 @@ import {
 import { parseKmpBuffer, parseKscBuffer, parsePcgBuffer } from '../engine/korgParser';
 import { formatBytes, NOTE_NAMES_LATIN } from '../engine/maqamat';
 import { indexSf2Lazily, type Sf2LazyIndex } from '../engine/sf2Parser';
+import {
+  detectKontaktProtection,
+  findMatchingWavEntriesForNki,
+  parseNkiBuffer,
+  type KontaktNkiPatch,
+  type KontaktProtectionSummary,
+} from '../engine/kontaktParser';
+import {
+  indexInstrumentLazily,
+  type InstrumentLazyIndex,
+  type InstrumentPresetItem,
+} from '../engine/instrumentParser';
 import { useI18n } from '../i18n/translations';
 
 interface SetBrowserPanelProps {
@@ -50,6 +63,12 @@ interface SetBrowserPanelProps {
   onAuditionSf2: (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) => Promise<void>;
   onLoadLiveSf2: (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) => Promise<void>;
   onSaveSf2: (sf2: Sf2LazyIndex, preset: Sf2PresetHeader) => Promise<void>;
+  onAuditionInstrumentFile?: (instIndex: InstrumentLazyIndex, preset: InstrumentPresetItem) => Promise<void>;
+  onLoadLiveInstrumentFile?: (instIndex: InstrumentLazyIndex, preset: InstrumentPresetItem) => Promise<void>;
+  onSaveInstrumentFile?: (instIndex: InstrumentLazyIndex, preset: InstrumentPresetItem) => Promise<void>;
+  onAuditionNki?: (patch: KontaktNkiPatch, entries: LazyArchiveEntry[], totalNkiCount: number) => Promise<void>;
+  onLoadLiveNki?: (patch: KontaktNkiPatch, entries: LazyArchiveEntry[], totalNkiCount: number) => Promise<void>;
+  onSaveNki?: (patch: KontaktNkiPatch, entries: LazyArchiveEntry[], totalNkiCount: number) => Promise<void>;
   onAuditionSamples: (entries: LazyArchiveEntry[], name: string, auditionKey: string) => Promise<void>;
   onLoadLiveSamples: (entries: LazyArchiveEntry[], name: string) => Promise<void>;
   onSaveSamples: (entries: LazyArchiveEntry[], name: string) => Promise<void>;
@@ -57,7 +76,7 @@ interface SetBrowserPanelProps {
   pendingFiles?: { id: number; files: File[] } | null;
 }
 
-type BrowserTab = 'programs' | 'combis' | 'perform' | 'kbdset' | 'setlists' | 'kmp' | 'sf2' | 'samples';
+type BrowserTab = 'programs' | 'combis' | 'perform' | 'kbdset' | 'setlists' | 'kmp' | 'nki' | 'sf2' | 'instrument' | 'samples';
 
 export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   rawOptions,
@@ -73,6 +92,12 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   onAuditionSf2,
   onLoadLiveSf2,
   onSaveSf2,
+  onAuditionInstrumentFile,
+  onLoadLiveInstrumentFile,
+  onSaveInstrumentFile,
+  onAuditionNki,
+  onLoadLiveNki,
+  onSaveNki,
   onAuditionSamples,
   onLoadLiveSamples,
   onSaveSamples,
@@ -85,17 +110,31 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   const lastPendingIdRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const isIos =
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
     const fileEl = fileInputRef.current;
     if (fileEl) {
       fileEl.setAttribute('multiple', '');
-      fileEl.setAttribute('accept', '*/*');
+      // On iOS Safari/WKWebView, removing `accept` guarantees custom extensions
+      // (.Instrument, .sf2, .kmp, .pcg, .ksc, .zip) are NEVER greyed out in Files app!
+      if (isIos) {
+        fileEl.removeAttribute('accept');
+      } else {
+        fileEl.setAttribute('accept', '*/*');
+      }
     }
     const folderEl = folderInputRef.current;
     if (folderEl) {
       folderEl.setAttribute('multiple', '');
       folderEl.setAttribute('webkitdirectory', '');
       folderEl.setAttribute('directory', '');
-      folderEl.setAttribute('accept', '*/*');
+      if (isIos) {
+        folderEl.removeAttribute('accept');
+      } else {
+        folderEl.setAttribute('accept', '*/*');
+      }
     }
   }, []);
 
@@ -104,6 +143,15 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
   const [entries, setEntries] = useState<LazyArchiveEntry[]>([]);
   const [allPcgItems, setAllPcgItems] = useState<KorgPcgProgram[]>([]);
   const [kmpList, setKmpList] = useState<KorgKmpMultisample[]>([]);
+  const [nkiList, setNkiList] = useState<KontaktNkiPatch[]>([]);
+  const [instrumentIndexes, setInstrumentIndexes] = useState<InstrumentLazyIndex[]>([]);
+  const [kontaktProtection, setKontaktProtection] = useState<KontaktProtectionSummary>({
+    hasProtected: false,
+    ncwCount: 0,
+    nkxCount: 0,
+    encryptedNkiCount: 0,
+    playableWavCount: 0,
+  });
   const [kscEntries, setKscEntries] = useState<KorgKscEntry[]>([]);
   const [sf2Index, setSf2Index] = useState<Sf2LazyIndex | null>(null);
   const [selectedSampleIds, setSelectedSampleIds] = useState<Set<string>>(new Set());
@@ -157,8 +205,18 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
     setSourceSize(size);
     setEntries(indexed);
     setSelectedSampleIds(new Set());
+    setSearch('');
     setAllPcgItems([]);
     setKmpList([]);
+    setNkiList([]);
+    setInstrumentIndexes([]);
+    setKontaktProtection({
+      hasProtected: false,
+      ncwCount: 0,
+      nkxCount: 0,
+      encryptedNkiCount: 0,
+      playableWavCount: 0,
+    });
     setKscEntries([]);
     setSf2Index(null);
 
@@ -167,18 +225,38 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
 
     const parsedPcgs: KorgPcgProgram[] = [];
     const parsedKmps: KorgKmpMultisample[] = [];
+    const parsedNkis: KontaktNkiPatch[] = [];
+    const parsedInstFiles: InstrumentLazyIndex[] = [];
     const parsedKscs: KorgKscEntry[] = [];
 
+    const MAX_META_BYTES = 24 * 1024 * 1024;
+    const yieldToUi = async (i: number) => {
+      if (i > 0 && i % 16 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    };
+
     try {
-      // Lazy index ONLY metadata files (.KSC, .PCG, .PRF, .KST, .KMP) — ZERO PCM audio bytes loaded!
-      const kscFiles = indexed.filter((e) => e.ext === '.ksc');
-      const pcgFiles = indexed.filter((e) => e.ext === '.pcg');
-      const prfFiles = indexed.filter((e) => e.ext === '.prf');
-      const kstFiles = indexed.filter((e) => e.ext === '.kst' || e.ext === '.kbd');
-      const kmpFiles = indexed.filter((e) => e.ext === '.kmp');
+      // Lazy index ONLY metadata files (.KSC, .PCG, .PRF, .KST, .KMP, .NKI, .Instrument) — ZERO PCM audio loaded!
+      const kscFiles = indexed.filter((e) => e.ext === '.ksc' && e.size <= MAX_META_BYTES);
+      const pcgFiles = indexed.filter((e) => e.ext === '.pcg' && e.size <= MAX_META_BYTES);
+      const prfFiles = indexed.filter((e) => e.ext === '.prf' && e.size <= MAX_META_BYTES);
+      const kstFiles = indexed.filter((e) => (e.ext === '.kst' || e.ext === '.kbd') && e.size <= MAX_META_BYTES);
+      const kmpFiles = indexed.filter((e) => e.ext === '.kmp' && e.size <= MAX_META_BYTES);
+      const nkiFiles = indexed.filter((e) => e.ext === '.nki' && e.size <= MAX_META_BYTES);
+      const instFiles = indexed.filter((e) => e.ext === '.instrument');
+      const playableSamplesCount = indexed.filter(
+        (e) =>
+          e.ext === '.wav' ||
+          e.ext === '.ksf' ||
+          e.ext === '.pcm' ||
+          e.ext === '.mp3' ||
+          e.ext === '.sty'
+      ).length;
 
       for (let i = 0; i < kscFiles.length; i++) {
         setIndexStatus(t.indexingKsc(i + 1, kscFiles.length, kscFiles[i].name));
+        await yieldToUi(i);
         let buf: ArrayBuffer | null = null;
         try {
           buf = await kscFiles[i].readBytes();
@@ -193,6 +271,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       for (let i = 0; i < pcgFiles.length; i++) {
         const pf = pcgFiles[i];
         setIndexStatus(t.indexingPcg(i + 1, pcgFiles.length, pf.name));
+        await yieldToUi(i);
         let buf: ArrayBuffer | null = null;
         try {
           buf = await pf.readBytes();
@@ -247,6 +326,7 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       // Korg Kronos KMP + Korg Pa MULTISMP/RAM.KMP multi-bank files
       for (let i = 0; i < kmpFiles.length; i++) {
         setIndexStatus(t.indexingKmp(i + 1, kmpFiles.length, kmpFiles[i].name));
+        await yieldToUi(i);
         let buf: ArrayBuffer | null = null;
         try {
           buf = await kmpFiles[i].readBytes();
@@ -263,19 +343,87 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         }
       }
 
+      // Kontakt .NKI patch indexing (reads keyzones/root keys/sample refs lazily from all subfolders)
+      for (let i = 0; i < nkiFiles.length; i++) {
+        const nf = nkiFiles[i];
+        setIndexStatus(t.indexingNki(i + 1, nkiFiles.length, nf.name));
+        let buf: ArrayBuffer | null = null;
+        try {
+          buf = await nf.readBytes();
+          const parsed = parseNkiBuffer(buf, nf.path);
+          const matchedWavs = findMatchingWavEntriesForNki(parsed, indexed, nkiFiles.length);
+          parsed.matchedWavCount = matchedWavs.length;
+          parsedNkis.push(parsed);
+        } catch {
+          // fallback entry keeps real patch name visible even if binary header is unusual
+          parsedNkis.push({
+            id: `nki:${nf.path}`,
+            name: nf.name.replace(/\.nki$/i, ''),
+            sourceFilePath: nf.path,
+            format: 'binary',
+            zones: [],
+            referencedSamples: [],
+            hasProtectedSamples: false,
+            protectedFormats: [],
+            matchedWavCount: findMatchingWavEntriesForNki(
+              {
+                id: `nki:${nf.path}`,
+                name: nf.name.replace(/\.nki$/i, ''),
+                sourceFilePath: nf.path,
+                format: 'binary',
+                zones: [],
+                referencedSamples: [],
+                hasProtectedSamples: false,
+                protectedFormats: [],
+              },
+              indexed,
+              nkiFiles.length
+            ).length,
+          });
+        } finally {
+          buf = null;
+        }
+      }
+
+      // .Instrument files found inside folders or archives (cap to 24 files safely for mobile RAM)
+      for (let i = 0; i < Math.min(instFiles.length, 24); i++) {
+        const inf = instFiles[i];
+        if (inf.size > 40 * 1024 * 1024) continue;
+        setIndexStatus(t.indexingInstrument(inf.name));
+        await yieldToUi(i);
+        try {
+          const buf = await inf.readBytes();
+          const asFile = new File([buf], inf.name, { type: 'application/octet-stream' });
+          const parsedInst = await indexInstrumentLazily(asFile);
+          parsedInstFiles.push(parsedInst);
+        } catch {
+          // continue indexing remaining items
+        }
+      }
+
+      const protection = detectKontaktProtection(indexed, parsedNkis);
+
       setKscEntries(parsedKscs);
       setAllPcgItems(parsedPcgs);
       setKmpList(parsedKmps);
+      setNkiList(parsedNkis);
+      setInstrumentIndexes(parsedInstFiles);
+      setKontaktProtection(protection);
 
       const progCount = parsedPcgs.filter((p) => p.kind === 'program').length;
       const combiCount = parsedPcgs.filter((p) => p.kind === 'combi').length;
       const kstCount = parsedPcgs.filter((p) => p.kind === 'kbdset').length;
       const prfCount = parsedPcgs.filter((p) => p.kind === 'perform').length;
+      const hasPlayableNki = parsedNkis.some((n) => (n.matchedWavCount ?? 0) > 0);
       if (progCount > 0) setTab('programs');
       else if (kstCount > 0) setTab('kbdset');
       else if (prfCount > 0) setTab('perform');
       else if (combiCount > 0) setTab('combis');
       else if (parsedKmps.length > 0) setTab('kmp');
+      else if (parsedInstFiles.length > 0) setTab('instrument');
+      else if (hasPlayableNki) setTab('nki');
+      else if (playableSamplesCount > 0) setTab('samples');
+      else if (parsedNkis.length > 0) setTab('nki');
       else setTab('samples');
 
       setIndexStatus(null);
@@ -308,6 +456,39 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
       return;
     }
 
+    if (files.length === 1 && /\.instrument$/i.test(files[0].name)) {
+      const instFile = files[0];
+      setIndexing(true);
+      setIndexStatus(t.indexingInstrument(instFile.name));
+      try {
+        const idx = await indexInstrumentLazily(instFile);
+        setSourceLabel(instFile.name);
+        setSourceSize(instFile.size);
+        setEntries([]);
+        setSearch('');
+        setAllPcgItems([]);
+        setKmpList([]);
+        setNkiList([]);
+        setKontaktProtection({
+          hasProtected: false,
+          ncwCount: 0,
+          nkxCount: 0,
+          encryptedNkiCount: 0,
+          playableWavCount: 0,
+        });
+        setKscEntries([]);
+        setSf2Index(null);
+        setInstrumentIndexes([idx]);
+        setTab('instrument');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t.instrumentError);
+      } finally {
+        setIndexing(false);
+        setIndexStatus(null);
+      }
+      return;
+    }
+
     if (files.length === 1 && /\.sf2$/i.test(files[0].name)) {
       const sf2File = files[0];
       setIndexing(true);
@@ -317,8 +498,18 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         setSourceLabel(sf2File.name);
         setSourceSize(sf2File.size);
         setEntries([]);
+        setSearch('');
         setAllPcgItems([]);
         setKmpList([]);
+        setNkiList([]);
+        setInstrumentIndexes([]);
+        setKontaktProtection({
+          hasProtected: false,
+          ncwCount: 0,
+          nkxCount: 0,
+          encryptedNkiCount: 0,
+          playableWavCount: 0,
+        });
         setKscEntries([]);
         setSf2Index(idx);
         setTab('sf2');
@@ -391,14 +582,49 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
         }
         if (res.randomAccessArchive) {
           const arc = res.randomAccessArchive;
+          if (/\.instrument$/i.test(arc.name)) {
+            setIndexStatus(t.indexingInstrument(arc.name));
+            const idx = await indexInstrumentLazily(arc);
+            setSourceLabel(arc.name);
+            setSourceSize(arc.size);
+            setEntries([]);
+            setSearch('');
+            setAllPcgItems([]);
+            setKmpList([]);
+            setNkiList([]);
+            setKontaktProtection({
+              hasProtected: false,
+              ncwCount: 0,
+              nkxCount: 0,
+              encryptedNkiCount: 0,
+              playableWavCount: 0,
+            });
+            setKscEntries([]);
+            setSf2Index(null);
+            setInstrumentIndexes([idx]);
+            setTab('instrument');
+            setIndexing(false);
+            setIndexStatus(null);
+            return;
+          }
           if (/\.sf2$/i.test(arc.name)) {
             setIndexStatus(t.indexingSf2(arc.name));
             const idx = await indexSf2Lazily(arc);
             setSourceLabel(arc.name);
             setSourceSize(arc.size);
             setEntries([]);
+            setSearch('');
             setAllPcgItems([]);
             setKmpList([]);
+            setNkiList([]);
+            setInstrumentIndexes([]);
+            setKontaktProtection({
+              hasProtected: false,
+              ncwCount: 0,
+              nkxCount: 0,
+              encryptedNkiCount: 0,
+              playableWavCount: 0,
+            });
             setKscEntries([]);
             setSf2Index(idx);
             setTab('sf2');
@@ -462,13 +688,44 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
     () => (q ? kmpList.filter((k) => k.name.toLowerCase().includes(q)) : kmpList),
     [kmpList, q]
   );
+  const filteredNki = useMemo(
+    () =>
+      q
+        ? nkiList.filter(
+            (n) =>
+              n.name.toLowerCase().includes(q) || n.sourceFilePath.toLowerCase().includes(q)
+          )
+        : nkiList,
+    [nkiList, q]
+  );
   const filteredSf2 = useMemo(
     () => (!sf2Index ? [] : q ? sf2Index.presets.filter((p) => p.name.toLowerCase().includes(q)) : sf2Index.presets),
     [sf2Index, q]
   );
+  const allInstrumentPresets = useMemo(
+    () =>
+      instrumentIndexes.flatMap((idx) =>
+        idx.presets.map((preset) => ({ idx, preset }))
+      ),
+    [instrumentIndexes]
+  );
+  const filteredInstrumentPresets = useMemo(
+    () =>
+      q
+        ? allInstrumentPresets.filter(
+            ({ idx, preset }) =>
+              preset.name.toLowerCase().includes(q) || idx.fileName.toLowerCase().includes(q)
+          )
+        : allInstrumentPresets,
+    [allInstrumentPresets, q]
+  );
   const filteredSamples = useMemo(
     () => (q ? sampleEntries.filter((e) => e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q)) : sampleEntries),
     [sampleEntries, q]
+  );
+  const wavOnlyEntries = useMemo(
+    () => sampleEntries.filter((e) => e.ext === '.wav'),
+    [sampleEntries]
   );
 
   const selectedEntries = useMemo(
@@ -666,7 +923,37 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
             </div>
           </div>
 
-          {/* Complete Kronos/Pa Browser Tabs */}
+          {/* Protected Kontakt .NCW / .NKX Notice (ONLY displayed when detected!) */}
+          {kontaktProtection.hasProtected && (
+            <div className="rounded-md border border-[#9A6F22] bg-[#1C1408] px-3 py-2.5 flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <AlertTriangle className="w-4 h-4 text-[#F5C451] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-[#FDE68A]">
+                    {t.kontaktProtectedTitle}
+                  </div>
+                  <p className="text-[11px] text-[#E6D5A9] leading-relaxed mt-0.5">
+                    {t.kontaktProtectedDesc(
+                      kontaktProtection.ncwCount,
+                      kontaktProtection.nkxCount,
+                      kontaktProtection.playableWavCount
+                    )}
+                  </p>
+                </div>
+              </div>
+              {kontaktProtection.playableWavCount > 0 && tab !== 'samples' && (
+                <button
+                  type="button"
+                  onClick={() => setTab('samples')}
+                  className="px-2.5 py-1 rounded bg-[#D4AF37] text-[#09090B] text-xs font-bold whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  {t.kontaktShowWavBtn(kontaktProtection.playableWavCount)}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Complete Kronos/Pa/Kontakt Browser Tabs */}
           <div className="flex flex-wrap items-center gap-1">
             {programs.length > 0 && (
               <button
@@ -746,6 +1033,19 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                 KMP ({kmpList.length})
               </button>
             )}
+            {nkiList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('nki')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'nki'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                Kontakt NKI ({nkiList.length})
+              </button>
+            )}
             {sf2Index && (
               <button
                 type="button"
@@ -757,6 +1057,19 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                 }`}
               >
                 SF2 ({sf2Index.presets.length})
+              </button>
+            )}
+            {allInstrumentPresets.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('instrument')}
+                className={`px-2.5 py-1 text-xs font-bold rounded border cursor-pointer ${
+                  tab === 'instrument'
+                    ? 'bg-[#D4AF37] text-[#09090B] border-[#F8E29B]'
+                    : 'bg-[#0C0C10] text-[#C9C0A3] border-[#2C2518] hover:border-[#7B6123]'
+                }`}
+              >
+                Instrument ({allInstrumentPresets.length})
               </button>
             )}
             {sampleEntries.length > 0 && (
@@ -773,6 +1086,52 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               </button>
             )}
           </div>
+
+          {tab === 'samples' && selectedEntries.length === 0 && wavOnlyEntries.length >= 2 && (
+            <div className="rounded border border-[#4D3F1F] bg-[#12100B] p-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-[#F3D37A]">
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.kontaktPlayAllWavBtn(Math.min(wavOnlyEntries.length, 64))}</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {renderAuditionButton('all-wav', () =>
+                  void onAuditionSamples(
+                    wavOnlyEntries.slice(0, 64),
+                    (sourceLabel || 'Kontakt WAV').replace(/\.(zip|set)$/i, ''),
+                    'all-wav'
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() =>
+                    void onLoadLiveSamples(
+                      wavOnlyEntries.slice(0, 64),
+                      (sourceLabel || 'Kontakt WAV').replace(/\.(zip|set)$/i, '')
+                    )
+                  }
+                  className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                >
+                  <Play className="w-3 h-3" />
+                  <span>{t.playBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() =>
+                    void onSaveSamples(
+                      wavOnlyEntries.slice(0, 64),
+                      (sourceLabel || 'Kontakt WAV').replace(/\.(zip|set)$/i, '')
+                    )
+                  }
+                  className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#D4AF37] text-[#09090B] cursor-pointer"
+                >
+                  <HardDriveDownload className="w-3 h-3" />
+                  <span>{t.addToLibraryBtn}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {tab === 'samples' && selectedEntries.length > 0 && (
             <div className="rounded border border-[#6E5620] bg-[#15120A] p-2 flex flex-wrap items-center justify-between gap-2">
@@ -907,6 +1266,78 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                 </div>
               ))}
 
+            {tab === 'nki' &&
+              filteredNki.map((patch) => {
+                const wavCount = patch.matchedWavCount ?? 0;
+                const canPlay = wavCount > 0 && Boolean(onAuditionNki && onLoadLiveNki && onSaveNki);
+                return (
+                  <div
+                    key={patch.id}
+                    className="px-3 py-2.5 flex flex-col gap-2 hover:bg-[#13110D]"
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                      <span className="font-mono text-[10px] font-bold text-[#22D3EE] shrink-0" dir="ltr">
+                        NKI
+                      </span>
+                      <span className="font-bold text-sm sm:text-[15px] text-[#F5EFE2] break-words leading-snug">
+                        {patch.name}
+                      </span>
+                      {patch.zones.length > 0 && (
+                        <span className="text-[11px] text-[#9E947A] font-mono shrink-0">
+                          ({patch.zones.length} Zones)
+                        </span>
+                      )}
+                      {wavCount > 0 ? (
+                        <span className="text-[11px] text-[#F3D37A] font-mono shrink-0">
+                          · {t.kontaktMatchedWavs(wavCount)}
+                        </span>
+                      ) : patch.hasProtectedSamples ? (
+                        <span className="text-[11px] text-[#F4A599] font-bold shrink-0">
+                          · {t.kontaktProtectedBadge}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-[#9E947A] shrink-0">
+                          · {t.kontaktNoWavBadge}
+                        </span>
+                      )}
+                    </div>
+                    {patch.sourceFilePath.includes('/') && (
+                      <div className="text-[10px] font-mono text-[#7D745F] truncate" dir="ltr">
+                        {patch.sourceFilePath}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {canPlay && (
+                        <>
+                          {renderAuditionButton(patch.id, () =>
+                            void onAuditionNki?.(patch, entries, nkiList.length)
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void onLoadLiveNki?.(patch, entries, nkiList.length)}
+                            className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                            title={t.playTitle}
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>{t.playBtn}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void onSaveNki?.(patch, entries, nkiList.length)}
+                            className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
+                          >
+                            <HardDriveDownload className="w-3 h-3" />
+                            <span>{t.addToLibraryBtn}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
             {tab === 'sf2' &&
               sf2Index &&
               filteredSf2.map((preset) => (
@@ -946,6 +1377,58 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                 </div>
               ))}
 
+            {tab === 'instrument' &&
+              filteredInstrumentPresets.map(({ idx, preset }) => (
+                <div
+                  key={`${idx.id}:${preset.id}`}
+                  className="px-3 py-2.5 flex flex-col gap-2 hover:bg-[#13110D]"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 min-w-0">
+                    <span className="font-mono text-[10px] font-bold text-[#67E8F9] shrink-0" dir="ltr">
+                      {preset.formatLabel}
+                    </span>
+                    <span className="font-bold text-sm sm:text-[15px] text-[#F5EFE2] break-words leading-snug">
+                      {preset.name}
+                    </span>
+                    <span className="text-[11px] text-[#9E947A] font-mono shrink-0">
+                      ({preset.zoneCount} Zones)
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono text-[#7D745F] truncate" dir="ltr">
+                    {idx.fileName} · {preset.bankLabel}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {onAuditionInstrumentFile &&
+                      renderAuditionButton(preset.id, () =>
+                        void onAuditionInstrumentFile(idx, preset)
+                      )}
+                    {onLoadLiveInstrumentFile && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void onLoadLiveInstrumentFile(idx, preset)}
+                        className="flex items-center gap-1 px-2.5 py-1 text-xs rounded border border-[#3E3219] text-[#D8CFAF] hover:border-[#D4AF37] cursor-pointer"
+                        title={t.playTitle}
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>{t.playBtn}</span>
+                      </button>
+                    )}
+                    {onSaveInstrumentFile && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void onSaveInstrumentFile(idx, preset)}
+                        className="flex items-center gap-1 px-3 py-1 text-xs font-bold rounded bg-[#272010] border border-[#8E7025] text-[#F3D37A] hover:bg-[#D4AF37] hover:text-[#09090B] transition-colors cursor-pointer"
+                      >
+                        <HardDriveDownload className="w-3 h-3" />
+                        <span>{t.addToLibraryBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+
             {tab === 'samples' &&
               filteredSamples.slice(0, 500).map((entry) => {
                 const checked = selectedSampleIds.has(entry.id);
@@ -964,12 +1447,21 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
                         onChange={() => toggleSampleSelect(entry.id)}
                         className="accent-[#D4AF37] shrink-0 mt-0.5"
                       />
-                      <span className="font-mono text-xs sm:text-sm font-bold text-[#E5C158] break-all leading-snug" dir="ltr">
-                        {entry.name}
-                      </span>
-                      <span className="text-[10px] text-[#7D745F] font-mono shrink-0 mt-0.5">
-                        {formatBytes(entry.size)}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-2">
+                          <span className="font-mono text-xs sm:text-sm font-bold text-[#E5C158] break-all leading-snug" dir="ltr">
+                            {entry.name}
+                          </span>
+                          <span className="text-[10px] text-[#7D745F] font-mono shrink-0">
+                            {formatBytes(entry.size)}
+                          </span>
+                        </div>
+                        {entry.path !== entry.name && (
+                          <div className="text-[10px] font-mono text-[#7D745F] truncate" dir="ltr">
+                            {entry.path}
+                          </div>
+                        )}
+                      </div>
                     </label>
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
                       {renderAuditionButton(entry.id, () =>
@@ -1004,10 +1496,12 @@ export const SetBrowserPanel: React.FC<SetBrowserPanelProps> = ({
               (tab === 'kbdset' && filteredKbdsets.length === 0) ||
               (tab === 'setlists' && filteredSetlists.length === 0) ||
               (tab === 'kmp' && filteredKmp.length === 0) ||
+              (tab === 'nki' && filteredNki.length === 0) ||
               (tab === 'sf2' && filteredSf2.length === 0) ||
+              (tab === 'instrument' && filteredInstrumentPresets.length === 0) ||
               (tab === 'samples' && filteredSamples.length === 0)) && (
               <div className="px-4 py-6 text-xs text-[#9E947A] text-center">
-                {t.noSearchResults}
+                {q ? t.noSearchResults : t.kontaktNoResultsHint}
               </div>
             )}
           </div>

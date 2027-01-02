@@ -45,13 +45,14 @@ function isCleanPaName(s: string): boolean {
   return true;
 }
 
-export type KorgSetFamily = 'kronos' | 'pa3x' | 'pa4x-5x' | 'pa-mixed' | 'generic';
+export type KorgSetFamily = 'kronos' | 'pa3x' | 'pa4x-5x' | 'pa-mixed' | 'kontakt' | 'generic';
 
 /**
- * Inspects folder/archive paths to detect exact Korg SET family:
+ * Inspects folder/archive paths to detect exact Korg SET or Kontakt library family:
  * - Kronos (.PCG + .KSC + .KMP/.KSF)
  * - Pa3X (SOUND/ + PERFORM/*.PRF + MULTISMP/ + PCM/)
  * - Pa4X / Pa5X / Pa1000 / Pa700 (SOUND/ + KBDSET/*.KST + MULTISMP/ + PCM/)
+ * - Kontakt (.NKI / .NKM / .NCW / .NKX)
  */
 export function detectKorgSetFamily(entries: LazyArchiveEntry[]): KorgSetFamily {
   const paths = entries.map((e) => e.path.toLowerCase().replace(/\\/g, '/'));
@@ -60,12 +61,16 @@ export function detectKorgSetFamily(entries: LazyArchiveEntry[]): KorgSetFamily 
   const hasPerform = paths.some((p) => p.includes('/perform/') || p.endsWith('.prf'));
   const hasPaSound = paths.some((p) => p.includes('/sound/') && p.endsWith('.pcg'));
   const hasMultismp = paths.some((p) => p.includes('/multismp/') || p.includes('/pcm/'));
+  const hasKontakt = paths.some(
+    (p) => p.endsWith('.nki') || p.endsWith('.nkm') || p.endsWith('.ncw') || p.endsWith('.nkx')
+  );
 
   if (hasKbdset && hasPerform) return 'pa-mixed';
   if (hasKbdset) return 'pa4x-5x';
   if (hasPerform) return 'pa3x';
   if (hasPaSound || hasMultismp) return 'pa4x-5x';
   if (hasKsc) return 'kronos';
+  if (hasKontakt) return 'kontakt';
   return 'generic';
 }
 
@@ -79,6 +84,8 @@ export function getSetFamilyLabel(family: KorgSetFamily): string {
       return 'Korg Pa4X / Pa5X / Pa1000 / Pa700';
     case 'pa-mixed':
       return 'Korg Pa (Pa3X + Pa4X/Pa5X)';
+    case 'kontakt':
+      return 'Kontakt Library (.NKI)';
     default:
       return 'Korg / Sample Set';
   }

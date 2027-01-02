@@ -218,13 +218,24 @@ export interface Translations {
   indexingPrf: (i: number, total: number, name: string) => string;
   indexingKst: (i: number, total: number, name: string) => string;
   indexingKmp: (i: number, total: number, name: string) => string;
+  indexingNki: (i: number, total: number, name: string) => string;
   indexingZip: (name: string) => string;
   indexingSf2: (name: string) => string;
+  indexingInstrument: (name: string) => string;
   indexError: string;
   zipError: string;
   sf2Error: string;
+  instrumentError: string;
   filesCountLabel: (count: number) => string;
   setFamilyLabel: Record<KorgSetFamily, string>;
+  kontaktProtectedTitle: string;
+  kontaktProtectedDesc: (ncwCount: number, nkxCount: number, wavCount: number) => string;
+  kontaktProtectedBadge: string;
+  kontaktNoWavBadge: string;
+  kontaktMatchedWavs: (count: number) => string;
+  kontaktPlayAllWavBtn: (count: number) => string;
+  kontaktShowWavBtn: (count: number) => string;
+  kontaktNoResultsHint: string;
 
   // LibraryInspectorPanel
   libraryTitle: string;
@@ -336,6 +347,104 @@ export interface Translations {
   viInspectorBtnTitle: string;
   viEditLowerBtnTitle: string;
   viEditLayerBtnTitle: string;
+
+  // SOLO STAGE
+  soloStageBtn: string;
+  soloStageTitle: string;
+  soloVibrato: string;
+  soloGlide: string;
+  soloReverb: string;
+  soloLoadSampleBtn: string;
+  soloClearSampleBtn: string;
+  soloJoyPitch: string;
+  soloJoyUp: string;
+  soloJoyDown: string;
+  soloResetPhysics: string;
+  soloSf2PickerTitle: string;
+  soloUnsupportedFile: string;
+  soloSampleLoadErr: string;
+  soloSampleLoadedToast: (name: string) => string;
+  soloSampleClearedToast: string;
+  soloModeBuiltin: string;
+  soloModeLibrary: string;
+  soloLibsBtn: (count: number) => string;
+  soloLibsModalTitle: string;
+  soloLibsModalSubtitle: string;
+  soloLibAddBtn: string;
+  soloLibsEmpty: string;
+  soloLibCount: (count: number) => string;
+  soloLibScanning: (name: string) => string;
+  soloLibLoadingSound: (name: string) => string;
+  soloLibImportedToast: (name: string, count: number) => string;
+  soloLibDeletedToast: string;
+  soloLibNoPlayableInZip: string;
+  soloLibUnsupported: string;
+  soloLibEmptyHint: string;
+
+  // AI Live Taqsim & Style Companion
+  aiTaqsimBtn: string;
+  aiTaqsimTitle: string;
+  aiTaqsimSubtitle: string;
+  aiTaqsimTabImport: string;
+  aiTaqsimTabLive: string;
+  aiTaqsimImportDesc: string;
+  aiTaqsimStyleNameLabel: string;
+  aiTaqsimStyleNamePlaceholder: string;
+  aiTaqsimInstrumentHintLabel: string;
+  aiTaqsimHintNay: string;
+  aiTaqsimHintViolin: string;
+  aiTaqsimHintSaz: string;
+  aiTaqsimHintOud: string;
+  aiTaqsimHintQanun: string;
+  aiTaqsimHintOther: string;
+  aiTaqsimPickAudioBtn: string;
+  aiTaqsimExtracting: (pct: number) => string;
+  aiTaqsimLibraryTitle: (count: number) => string;
+  aiTaqsimLibraryEmpty: string;
+  aiTaqsimPhrasesBadge: (count: number) => string;
+  aiTaqsimNotesBadge: (count: number) => string;
+  aiTaqsimSelectStyleBtn: string;
+  aiTaqsimSelectedBadge: string;
+  aiTaqsimPreviewBtn: string;
+  aiTaqsimStartMicBtn: string;
+  aiTaqsimStopMicBtn: string;
+  aiTaqsimListeningBadge: string;
+  aiTaqsimReplyingBadge: string;
+  aiTaqsimIdleBadge: string;
+  aiTaqsimSingerPitchLabel: string;
+  aiTaqsimRestingNoteLabel: string;
+  aiTaqsimSuggestedMaqamLabel: string;
+  aiTaqsimApplyScaleBtn: string;
+  aiTaqsimScaleAppliedToast: (maqam: string) => string;
+  aiTaqsimAutoReplyLabel: string;
+  aiTaqsimAutoReplyHint: string;
+  aiTaqsimVoiceSelectLabel: string;
+  aiTaqsimVoiceCurrentDefault: string;
+  aiTaqsimMidiOutLabel: string;
+  aiTaqsimMidiOutInternalOnly: string;
+  aiTaqsimBleOutLabel: string;
+  aiTaqsimSilenceSensLabel: string;
+  aiTaqsimTriggerReplyBtn: string;
+  aiTaqsimStopReplyBtn: string;
+  aiTaqsimResetMaqamBtn: string;
+  aiTaqsimNeedStyleWarning: string;
+  aiTaqsimMicDeniedErr: string;
+  aiTaqsimMicUnsupportedErr: string;
+  aiTaqsimExtractOkToast: (name: string, phrases: number) => string;
+  aiTaqsimExtractErr: string;
+  aiTaqsimDeletedToast: string;
+  aiTaqsimOfflineBadge: string;
+  aiTaqsimStageIntro: string;
+  aiTaqsimStageListening: string;
+  aiTaqsimStageReplying: string;
+  aiTaqsimStartMawwalBtn: string;
+  aiTaqsimStopMawwalBtn: string;
+  aiTaqsimPadBadge: string;
+  aiTaqsimPadTapToStart: string;
+  aiTaqsimPadTapToStop: string;
+  aiTaqsimAssignPadLabel: string;
+  aiTaqsimAssignPadNone: string;
+  aiTaqsimTurnLabel: (n: number) => string;
 }
 
 const AR: Translations = {
@@ -528,12 +637,12 @@ const AR: Translations = {
   toastEndianFailed: 'تعذر عكس بايتات العينة.',
 
   browserTitle: 'متصفح السيتات والملفات',
-  browserSubtitle: 'يقرأ ملفات KSC / PCG / KMP / SF2 / WAV بأسمائها الحقيقية دون تحميل العينات في الذاكرة.',
+  browserSubtitle: 'يقرأ ملفات KSC / PCG / KMP / Kontakt NKI / .Instrument / SF2 / WAV بأسمائها الحقيقية دون تحميل العينات في الذاكرة.',
   openFilesBtn: 'استيراد صوت مضغوط ZIP / متعدد',
-  openFolderBtn: 'فتح مجلد صوت KMP كامل',
+  openFolderBtn: 'فتح مجلد صوت KMP / Kontakt',
   openingFolderStatus: 'جاري فتح مجلد العينات وقراءة الملفات...',
   openingFilesStatus: 'جاري فتح منتقي الملفات المتعددة وZIP...',
-  folderEmptyErr: 'المجلد المحدد لا يحتوي على ملفات KMP أو KSF أو WAV مدعومة.',
+  folderEmptyErr: 'المجلد المحدد لا يحتوي على ملفات KMP أو KSF أو NKI أو .Instrument أو WAV مدعومة.',
   autoLoop: 'تكرار تلقائي',
   searchPlaceholder: 'بحث بالاسم أو البنك...',
   mergeSamples: (c) => `دمج ${c} عينة`,
@@ -550,19 +659,39 @@ const AR: Translations = {
   indexingPrf: (i, t, n) => `قراءة ملفات الأداء (${i}/${t}): ${n}`,
   indexingKst: (i, t, n) => `قراءة مجموعات الكيبورد (${i}/${t}): ${n}`,
   indexingKmp: (i, t, n) => `قراءة خرائط المفاتيح KMP (${i}/${t}): ${n}`,
+  indexingNki: (i, t, n) => `تحليل مكتبة Kontakt NKI (${i}/${t}): ${n}`,
   indexingZip: (n) => `قراءة فهرس الأرشيف دون استهلاك الذاكرة: ${n}...`,
   indexingSf2: (n) => `فهرسة أصوات SF2: ${n}...`,
+  indexingInstrument: (n) => `تحليل ملف Instrument واستخراج الخريطة: ${n}...`,
   indexError: 'حدث خطأ أثناء فهرسة الملفات.',
   zipError: 'تعذر قراءة ملف الأرشيف.',
   sf2Error: 'تعذر تحليل ملف SF2.',
+  instrumentError: 'تعذر قراءة ملف .Instrument أو استخراج عيناته الصوتية.',
   filesCountLabel: (c) => `${c} ملفات`,
   setFamilyLabel: {
     kronos: 'سيت كرونوس',
     pa3x: 'سيت أورغ 3',
     'pa4x-5x': 'سيت أورغ 4 / 5',
     'pa-mixed': 'سيت أورغ مدمج',
+    kontakt: 'مكتبة Kontakt',
     generic: 'ملفات عامة',
   },
+  kontaktProtectedTitle: 'تنبيه: عينات Kontakt محمية / مشفرة (.ncw / .nkx)',
+  kontaktProtectedDesc: (ncw, nkx, wav) => {
+    const parts: string[] = [];
+    if (ncw > 0) parts.push(`${ncw} ملف NCW`);
+    if (nkx > 0) parts.push(`${nkx} ملف NKX`);
+    const foundTxt = parts.length > 0 ? parts.join(' و ') : 'ملفات NKI مشفرة';
+    return wav > 0
+      ? `تم اكتشاف ${foundTxt} (صيغة محمية لا يدعم المتصفح فك تشفيرها). لكن تتوفر ${wav} عينة WAV قابلة للعزف والتشغيل الفوري أدناه!`
+      : `تم اكتشاف ${foundTxt} (صيغة Kontakt محمية ومشفرة لا يدعم المتصفح تشغيلها مباشرة). لعزفها داخل التطبيق يرجى تحويل عيناتها إلى WAV أو SF2.`;
+  },
+  kontaktProtectedBadge: 'مشفر NCW/NKX',
+  kontaktNoWavBadge: 'بدون WAV',
+  kontaktMatchedWavs: (c) => `${c} عينة WAV`,
+  kontaktPlayAllWavBtn: (c) => `عزف كل الـ WAV كصوت واحد (${c})`,
+  kontaktShowWavBtn: (c) => `عرض عينات WAV (${c})`,
+  kontaktNoResultsHint: 'لم يُعثر على ملفات WAV أو NKI أو KMP/PCG قابلة للتشغيل داخل هذا المجلد أو الأرشيف.',
 
   libraryTitle: 'مكتبتي الحية',
   exportPackBtn: 'تصدير السيت لصديق',
@@ -670,6 +799,102 @@ const AR: Translations = {
   viInspectorBtnTitle: 'تعديل الصوت والمؤثرات (Voice Inspector)',
   viEditLowerBtnTitle: 'تعديل صوت الأرضية (Lower)',
   viEditLayerBtnTitle: 'تعديل صوت الطبقة الثانية (Layer)',
+
+  soloStageBtn: 'SOLO STAGE',
+  soloStageTitle: 'SOLO STAGE',
+  soloVibrato: 'الفيبراتو',
+  soloGlide: 'الانزلاق Glide',
+  soloReverb: 'الصدى Reverb',
+  soloLoadSampleBtn: 'تحميل عينة (.wav/.mp3/.sf2)',
+  soloClearSampleBtn: 'حذف العينة المخصصة والعودة للمحرك',
+  soloJoyPitch: 'Pitch Bend',
+  soloJoyUp: 'ضغط / تعبير / رشّ',
+  soloJoyDown: 'فيبراتو إضافي',
+  soloResetPhysics: 'إعادة ضبط فيزياء الآلة',
+  soloSf2PickerTitle: 'اختر صوتاً من ملف SF2',
+  soloUnsupportedFile: 'يرجى اختيار ملف .wav أو .mp3 أو .sf2.',
+  soloSampleLoadErr: 'تعذر تحميل العينة المخصصة.',
+  soloSampleLoadedToast: (name) => `تم تحميل العينة المخصصة: «${name}»`,
+  soloSampleClearedToast: 'تم حذف العينة المخصصة والعودة لمحرك الصولو.',
+  soloModeBuiltin: 'صوت التطبيق الأساسي',
+  soloModeLibrary: 'صوت المكتبة',
+  soloLibsBtn: (c) => (c > 0 ? `المكتبات (${c})` : 'المكتبات'),
+  soloLibsModalTitle: 'المكتبات المحفوظة (SF2 / Korg .SET)',
+  soloLibsModalSubtitle: 'يُضاف كل ملف كمكتبة مستقلة دون استبدال المكتبات السابقة ويعمل 100% أوفلاين.',
+  soloLibAddBtn: 'استيراد مكتبة (.sf2 / .zip / .wav / .mp3)',
+  soloLibsEmpty: 'لا توجد مكتبات محفوظة بعد. اضغط على «استيراد مكتبة» لإضافة ملفات SF2 أو أرشيفات Korg .SET (.zip) أو أصوات WAV/MP3.',
+  soloLibCount: (c) => `${c} صوت`,
+  soloLibScanning: (name) => `جاري فهرسة ${name}...`,
+  soloLibLoadingSound: (name) => `جاري تحميل الصوت «${name}»...`,
+  soloLibImportedToast: (name, c) => `تمت إضافة «${name}» (${c} صوت) للمكتبات المحفوظة`,
+  soloLibDeletedToast: 'تم حذف المكتبة.',
+  soloLibNoPlayableInZip: 'لم يتم العثور على عينات WAV/MP3/OGG/PCM/KSF/KMP داخل هذا الأرشيف.',
+  soloLibUnsupported: 'صيغة غير مدعومة. اختر .sf2 أو .zip أو .set أو .wav أو .mp3.',
+  soloLibEmptyHint: 'اختر صوتاً من زر «المكتبات» ليعزف حصرياً بدلاً من الصوت الأساسي.',
+
+  aiTaqsimBtn: 'AI Taqsim',
+  aiTaqsimTitle: 'مرافق التقاسيم الذكي الحي (AI Live Taqsim)',
+  aiTaqsimSubtitle: 'استخلص أسلوب العزف (ناي، كمان، ساز، عود) من أي ملف صوتي ليتفاعل حياً مع صوت المغني في الموال.',
+  aiTaqsimTabImport: 'تدريب الأسلوب',
+  aiTaqsimTabLive: 'التحكم الحي',
+  aiTaqsimImportDesc: 'ارفع ملفاً صوتياً (MP3/WAV) يحتوي على تقسيم أو صولو شرقي لاستخراج النوتات، الإحساس، العُرب، وانحناءات النغمة وحفظها في مكتبتك أوفلاين.',
+  aiTaqsimStyleNameLabel: 'اسم الأسلوب',
+  aiTaqsimStyleNamePlaceholder: 'مثال: تقسيم ناي بياتي',
+  aiTaqsimInstrumentHintLabel: 'نوع الآلة المرجعية',
+  aiTaqsimHintNay: 'ناي',
+  aiTaqsimHintViolin: 'كمان',
+  aiTaqsimHintSaz: 'ساز',
+  aiTaqsimHintOud: 'عود',
+  aiTaqsimHintQanun: 'قانون',
+  aiTaqsimHintOther: 'أخرى',
+  aiTaqsimPickAudioBtn: 'رفع فيديو أو صوت (MP4 / MOV / MP3 / WAV) واستخراج الأسلوب',
+  aiTaqsimExtracting: (pct) => `جاري تحليل النغمات والعُرب واستخراج الجمل... ${pct}%`,
+  aiTaqsimLibraryTitle: (c) => `مكتبة الأساليب المحفوظة (${c})`,
+  aiTaqsimLibraryEmpty: 'لا توجد أساليب محفوظة بعد. ارفع ملف تقسيم صوتي أو فيديو لاستخراج أول أسلوب عزف.',
+  aiTaqsimPhrasesBadge: (c) => `${c} جملة`,
+  aiTaqsimNotesBadge: (c) => `${c} نوتة`,
+  aiTaqsimSelectStyleBtn: 'تفعيل للحي',
+  aiTaqsimSelectedBadge: 'مفعّل',
+  aiTaqsimPreviewBtn: 'معاينة',
+  aiTaqsimStartMicBtn: 'تشغيل الميكروفون والمتابعة الحية',
+  aiTaqsimStopMicBtn: 'إيقاف الميكروفون',
+  aiTaqsimListeningBadge: 'يستمع للمغني',
+  aiTaqsimReplyingBadge: 'يعزف الرد الآن',
+  aiTaqsimIdleBadge: 'جاهز',
+  aiTaqsimSingerPitchLabel: 'طبقة المغني الآن',
+  aiTaqsimRestingNoteLabel: 'نغمة الركوز',
+  aiTaqsimSuggestedMaqamLabel: 'المقام المقترح',
+  aiTaqsimApplyScaleBtn: 'تطبيق التشريق',
+  aiTaqsimScaleAppliedToast: (m) => `تم تطبيق تشريق مقام ${m}`,
+  aiTaqsimAutoReplyLabel: 'رد تلقائي بعد سكون 500ms',
+  aiTaqsimAutoReplyHint: 'ينتظر توقف الفنان 500ms ثم يحاسبه بجملة متوافقة مع نغمة الركوز والمقام.',
+  aiTaqsimVoiceSelectLabel: 'الصوت / الآلة للرد الحي (من مكتبة التطبيق)',
+  aiTaqsimVoiceCurrentDefault: '— الصوت النشط حالياً في الأورغ —',
+  aiTaqsimMidiOutLabel: 'إخراج USB MIDI خارجي (اختياري)',
+  aiTaqsimMidiOutInternalOnly: 'المحرك الداخلي فقط',
+  aiTaqsimBleOutLabel: 'إرسال الرد عبر Bluetooth MIDI أيضاً',
+  aiTaqsimSilenceSensLabel: 'حساسية الميكروفون / عتبة السكون',
+  aiTaqsimTriggerReplyBtn: 'رد يدوي الآن',
+  aiTaqsimStopReplyBtn: 'إيقاف الرد',
+  aiTaqsimResetMaqamBtn: 'تصفير التحليل',
+  aiTaqsimNeedStyleWarning: 'اختر أسلوب تقسيم من تبويب «تدريب الأسلوب» أو ارفع فيديو/ملفاً صوتياً لتفعيل الردود الحية.',
+  aiTaqsimMicDeniedErr: 'تم رفض صلاحية الميكروفون. اسمح بالوصول للميكروفون من إعدادات المتصفح/الجهاز.',
+  aiTaqsimMicUnsupportedErr: 'هذا المتصفح لا يدعم التقاط الصوت عبر الميكروفون.',
+  aiTaqsimExtractOkToast: (name, p) => `تم حفظ أسلوب «${name}» (${p} جملة موسيقية)`,
+  aiTaqsimExtractErr: 'تعذر استخراج الجمل الموسيقية من هذا الملف الصوتي أو الفيديو.',
+  aiTaqsimDeletedToast: 'تم حذف الأسلوب من المكتبة.',
+  aiTaqsimOfflineBadge: 'معالجة محلية 100% أوفلاين بدون API',
+  aiTaqsimStageIntro: '1. مقدمة أصلية',
+  aiTaqsimStageListening: '2. يستمع للفنان',
+  aiTaqsimStageReplying: '3. يرد الذكاء الاصطناعي',
+  aiTaqsimStartMawwalBtn: 'بدء الموال (مقدمة ← استماع ← رد)',
+  aiTaqsimStopMawwalBtn: 'إيقاف الموال',
+  aiTaqsimPadBadge: 'AI TAQSIM',
+  aiTaqsimPadTapToStart: 'اضغط لبدء الموال (مقدمة ← استماع ← رد)',
+  aiTaqsimPadTapToStop: 'اضغط لإيقاف الموال',
+  aiTaqsimAssignPadLabel: 'تثبيت على Pad:',
+  aiTaqsimAssignPadNone: 'بدون تثبيت (زر AI Taqsim فقط)',
+  aiTaqsimTurnLabel: (n) => `رد #${n}`,
 };
 
 const EN: Translations = {
@@ -862,12 +1087,12 @@ const EN: Translations = {
   toastEndianFailed: 'Could not swap sample byte order.',
 
   browserTitle: 'Korg Kronos / Pa Set & SF2 / WAV Browser',
-  browserSubtitle: 'Reads KSC / PCG / KMP / SF2 / WAV with real patch names without loading PCM audio into RAM.',
+  browserSubtitle: 'Reads KSC / PCG / KMP / Kontakt NKI / .Instrument / SF2 / WAV with real patch names without loading PCM audio into RAM.',
   openFilesBtn: 'Import ZIP / Multi-File',
-  openFolderBtn: 'Open Full KMP Folder',
+  openFolderBtn: 'Open KMP / Kontakt Folder',
   openingFolderStatus: 'Opening sample folder and scanning files...',
   openingFilesStatus: 'Opening multi-file & ZIP picker...',
-  folderEmptyErr: 'The selected folder contains no supported KMP, KSF, or WAV files.',
+  folderEmptyErr: 'The selected folder contains no supported KMP, KSF, NKI, .Instrument, or WAV files.',
   autoLoop: 'Auto Loop',
   searchPlaceholder: 'Search by name or bank...',
   mergeSamples: (c) => `Merge ${c} samples`,
@@ -884,19 +1109,39 @@ const EN: Translations = {
   indexingPrf: (i, t, n) => `Reading Perform banks (${i}/${t}): ${n}`,
   indexingKst: (i, t, n) => `Reading Keyboard Sets (${i}/${t}): ${n}`,
   indexingKmp: (i, t, n) => `Reading KMP keymaps (${i}/${t}): ${n}`,
+  indexingNki: (i, t, n) => `Analyzing Kontakt NKI (${i}/${t}): ${n}`,
   indexingZip: (n) => `Indexing archive lazily: ${n}...`,
   indexingSf2: (n) => `Indexing SF2 presets: ${n}...`,
+  indexingInstrument: (n) => `Analyzing .Instrument file: ${n}...`,
   indexError: 'Error occurred while indexing files.',
   zipError: 'Could not read ZIP / SET archive.',
   sf2Error: 'Could not parse SF2 SoundFont file.',
+  instrumentError: 'Could not parse .Instrument file or extract playable audio.',
   filesCountLabel: (c) => `${c} files`,
   setFamilyLabel: {
     kronos: 'Kronos Set',
     pa3x: 'Pa3X Set',
     'pa4x-5x': 'Pa4X / Pa5X Set',
     'pa-mixed': 'Mixed Pa Set',
+    kontakt: 'Kontakt Library',
     generic: 'General Files',
   },
+  kontaktProtectedTitle: 'Notice: Protected / Encrypted Kontakt Samples (.ncw / .nkx)',
+  kontaktProtectedDesc: (ncw, nkx, wav) => {
+    const parts: string[] = [];
+    if (ncw > 0) parts.push(`${ncw} NCW`);
+    if (nkx > 0) parts.push(`${nkx} NKX`);
+    const foundTxt = parts.length > 0 ? parts.join(' & ') : 'encrypted NKI patch data';
+    return wav > 0
+      ? `Detected ${foundTxt} (proprietary format not directly decodable in the browser). However, ${wav} playable WAV samples are listed below and ready to play immediately!`
+      : `Detected ${foundTxt} (proprietary encrypted Kontakt format not playable directly in the browser). Convert samples to WAV or SF2 to play them here.`;
+  },
+  kontaktProtectedBadge: 'Encrypted NCW/NKX',
+  kontaktNoWavBadge: 'No WAV',
+  kontaktMatchedWavs: (c) => `${c} WAV`,
+  kontaktPlayAllWavBtn: (c) => `Map & Play All WAV (${c})`,
+  kontaktShowWavBtn: (c) => `Show WAV Samples (${c})`,
+  kontaktNoResultsHint: 'No playable WAV, NKI, KMP, or PCG files were found inside this folder or archive.',
 
   libraryTitle: 'Saved Live Library',
   exportPackBtn: 'Export Set',
@@ -1004,6 +1249,102 @@ const EN: Translations = {
   viInspectorBtnTitle: 'Edit Voice & DSP (Voice Inspector)',
   viEditLowerBtnTitle: 'Edit Lower Sound DSP',
   viEditLayerBtnTitle: 'Edit Layer Sound DSP',
+
+  soloStageBtn: 'SOLO STAGE',
+  soloStageTitle: 'SOLO STAGE',
+  soloVibrato: 'Vibrato',
+  soloGlide: 'Glide',
+  soloReverb: 'Reverb',
+  soloLoadSampleBtn: 'Load Sample (.wav/.mp3/.sf2)',
+  soloClearSampleBtn: 'Clear custom sample',
+  soloJoyPitch: 'Pitch Bend',
+  soloJoyUp: 'Expr / Growl / Rash',
+  soloJoyDown: 'Vibrato Bloom',
+  soloResetPhysics: 'Reset instrument physics',
+  soloSf2PickerTitle: 'Pick SF2 Preset',
+  soloUnsupportedFile: 'Please select a .wav, .mp3, or .sf2 file.',
+  soloSampleLoadErr: 'Failed to load custom sample.',
+  soloSampleLoadedToast: (name) => `Custom sample loaded: "${name}"`,
+  soloSampleClearedToast: 'Custom sample cleared — restored physics engine.',
+  soloModeBuiltin: 'Built-in',
+  soloModeLibrary: 'Library Sample',
+  soloLibsBtn: (c) => (c > 0 ? `Libraries (${c})` : 'Libraries'),
+  soloLibsModalTitle: 'Saved Libraries (SF2 / Korg .SET)',
+  soloLibsModalSubtitle: 'Every imported file is appended offline without overwriting previous libraries.',
+  soloLibAddBtn: 'Import Library (.sf2 / .zip / .wav / .mp3)',
+  soloLibsEmpty: 'No saved libraries yet. Tap "Import Library" to add SF2 SoundFonts, Korg .SET (.zip) archives, or WAV/MP3 sounds.',
+  soloLibCount: (c) => `${c} sounds`,
+  soloLibScanning: (name) => `Indexing ${name}...`,
+  soloLibLoadingSound: (name) => `Loading "${name}"...`,
+  soloLibImportedToast: (name, c) => `Saved "${name}" (${c} sounds) to Libraries`,
+  soloLibDeletedToast: 'Library deleted.',
+  soloLibNoPlayableInZip: 'No playable WAV/MP3/OGG/PCM/KSF/KMP files found inside this archive.',
+  soloLibUnsupported: 'Unsupported file. Pick .sf2, .zip, .set, .wav, or .mp3.',
+  soloLibEmptyHint: 'Pick a sound from Libraries to play exclusively instead of the built-in synth.',
+
+  aiTaqsimBtn: 'AI Taqsim',
+  aiTaqsimTitle: 'AI Live Taqsim & Style Companion',
+  aiTaqsimSubtitle: 'Extract playing style (Ney, Violin, Saz, Oud) from any audio clip to answer a live singer during mawwal.',
+  aiTaqsimTabImport: 'Import Style',
+  aiTaqsimTabLive: 'Live Companion',
+  aiTaqsimImportDesc: 'Upload an MP3/WAV solo or taqsim recording to extract notes, velocity, phrasing, and microtonal pitch-bend curves offline.',
+  aiTaqsimStyleNameLabel: 'Style Name',
+  aiTaqsimStyleNamePlaceholder: 'e.g. Bayati Ney Taqsim',
+  aiTaqsimInstrumentHintLabel: 'Reference Instrument',
+  aiTaqsimHintNay: 'Ney',
+  aiTaqsimHintViolin: 'Violin',
+  aiTaqsimHintSaz: 'Saz',
+  aiTaqsimHintOud: 'Oud',
+  aiTaqsimHintQanun: 'Qanun',
+  aiTaqsimHintOther: 'Other',
+  aiTaqsimPickAudioBtn: 'Upload Video or Audio (MP4 / MOV / MP3 / WAV) & Extract',
+  aiTaqsimExtracting: (pct) => `Extracting notes, vibrato & phrases... ${pct}%`,
+  aiTaqsimLibraryTitle: (c) => `Saved Style Library (${c})`,
+  aiTaqsimLibraryEmpty: 'No saved styles yet. Upload a taqsim video or audio file to extract your first style.',
+  aiTaqsimPhrasesBadge: (c) => `${c} phrases`,
+  aiTaqsimNotesBadge: (c) => `${c} notes`,
+  aiTaqsimSelectStyleBtn: 'Use Live',
+  aiTaqsimSelectedBadge: 'Active',
+  aiTaqsimPreviewBtn: 'Preview',
+  aiTaqsimStartMicBtn: 'Start Live Mic Tracking',
+  aiTaqsimStopMicBtn: 'Stop Mic',
+  aiTaqsimListeningBadge: 'Listening',
+  aiTaqsimReplyingBadge: 'Replying Live',
+  aiTaqsimIdleBadge: 'Standby',
+  aiTaqsimSingerPitchLabel: 'Singer Pitch',
+  aiTaqsimRestingNoteLabel: 'Resting Note',
+  aiTaqsimSuggestedMaqamLabel: 'Suggested Maqam',
+  aiTaqsimApplyScaleBtn: 'Apply Scale',
+  aiTaqsimScaleAppliedToast: (m) => `Applied quarter-tone tuning for ${m}`,
+  aiTaqsimAutoReplyLabel: 'Auto-reply after 500ms silence',
+  aiTaqsimAutoReplyHint: 'Waits for a 500ms vocal pause, then generates a response transposed to the singer’s resting note & maqam.',
+  aiTaqsimVoiceSelectLabel: 'Reply Voice / Instrument (from Library)',
+  aiTaqsimVoiceCurrentDefault: '— Current Active Keyboard Sound —',
+  aiTaqsimMidiOutLabel: 'External USB MIDI Output (Optional)',
+  aiTaqsimMidiOutInternalOnly: 'Internal Audio Engine Only',
+  aiTaqsimBleOutLabel: 'Also send replies via Bluetooth MIDI',
+  aiTaqsimSilenceSensLabel: 'Mic Sensitivity / Silence Threshold',
+  aiTaqsimTriggerReplyBtn: 'Trigger Reply Now',
+  aiTaqsimStopReplyBtn: 'Stop Reply',
+  aiTaqsimResetMaqamBtn: 'Reset Analysis',
+  aiTaqsimNeedStyleWarning: 'Select or upload a style in "Import Style" to enable live Taqsim replies.',
+  aiTaqsimMicDeniedErr: 'Microphone access denied. Enable mic permission in browser/device settings.',
+  aiTaqsimMicUnsupportedErr: 'Microphone capture is not supported in this browser.',
+  aiTaqsimExtractOkToast: (name, p) => `Saved style "${name}" (${p} phrases)`,
+  aiTaqsimExtractErr: 'Failed to extract phrases from this video or audio file.',
+  aiTaqsimDeletedToast: 'Style deleted from library.',
+  aiTaqsimOfflineBadge: '100% Local Offline DSP — Zero API',
+  aiTaqsimStageIntro: '1. Original Intro',
+  aiTaqsimStageListening: '2. Listening',
+  aiTaqsimStageReplying: '3. AI Replying',
+  aiTaqsimStartMawwalBtn: 'Start Mawwal (Intro → Listen → Reply)',
+  aiTaqsimStopMawwalBtn: 'Stop Mawwal',
+  aiTaqsimPadBadge: 'AI TAQSIM',
+  aiTaqsimPadTapToStart: 'Tap to start Mawwal (Intro → Listen → Reply)',
+  aiTaqsimPadTapToStop: 'Tap to stop Mawwal',
+  aiTaqsimAssignPadLabel: 'Pin to Pad:',
+  aiTaqsimAssignPadNone: 'Unpinned (AI Taqsim button only)',
+  aiTaqsimTurnLabel: (n) => `Reply #${n}`,
 };
 
 interface LanguageContextValue {

@@ -38,6 +38,8 @@ const SOURCE_LABELS: Record<SavedInstrument['sourceType'], string> = {
   'korg-kmp': 'Korg KMP',
   'korg-ksf': 'Korg KSF',
   'korg-pcm': 'Korg PCM',
+  'kontakt-nki': 'Kontakt NKI',
+  'instrument-file': '.Instrument',
   wav: 'WAV',
   sf2: 'SF2',
 };
