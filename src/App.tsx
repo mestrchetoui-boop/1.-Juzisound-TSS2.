@@ -236,6 +236,17 @@ export default function App() {
     lastPlaybackRate: 1,
     statusText: 'جاهز — اضغط تشغيل المقدمة أو تجربة المحاكاة',
     error: null,
+    engineMode: 'live',
+    lastUsedEngine: 'none',
+    phraseBankCount: 0,
+    selectedPhraseSummary: '',
+    manualSemitoneOffset: 0,
+    manualCentOffset: 0,
+    neuralCloudAvailable: false,
+    neuralProvider: null,
+    neuralBusy: false,
+    maqamAnalysisAr: '',
+    crossfadeMs: 150,
   });
 
   // Load saved original-audio Taqsim packs immediately so pinned main-screen Pads work at launch

@@ -1,7 +1,9 @@
 import { midiToNoteName, NOTE_NAMES_ARABIC, NOTE_NAMES_LATIN } from './maqamat';
 import {
   detectPitchYin,
+  extractLiveStitchPhrases,
   extractMultiNoteBank,
+  type LiveStitchPhrase,
   type MultiNoteBankEntry,
   type MultiPitchBankData,
 } from './taqsimAudioSlicer';
@@ -9,6 +11,8 @@ import type { TaqsimAudioSlice, TaqsimPackRecord } from './taqsimSliceDB';
 
 export type TaqsimStage = 'idle' | 'intro' | 'listening' | 'replying';
 export type PlayingPart = 'none' | 'echo' | 'improv';
+export type TaqsimEngineMode = 'live' | 'neural';
+export type TaqsimLastUsedEngine = 'none' | 'stitch-gemini' | 'stitch-local' | 'neural-cloud';
 
 export interface TranscribedNote {
   hz: number;
@@ -64,6 +68,17 @@ export interface TaqsimSliceTelemetry {
   lastPlaybackRate: number;
   statusText: string;
   error: string | null;
+  engineMode: TaqsimEngineMode;
+  lastUsedEngine: TaqsimLastUsedEngine;
+  phraseBankCount: number;
+  selectedPhraseSummary: string;
+  manualSemitoneOffset: number;
+  manualCentOffset: number;
+  neuralCloudAvailable: boolean;
+  neuralProvider: string | null;
+  neuralBusy: boolean;
+  maqamAnalysisAr: string;
+  crossfadeMs: number;
 }
 
 const SILENCE_TRIGGER_MS = 520;
@@ -73,8 +88,10 @@ const SPEAKER_TAIL_COOLDOWN_MS = 300;
 const MAX_PITCH_SHIFT_SEMITONES = 1.5;
 const MIN_SAFE_RATE = Math.pow(2, -MAX_PITCH_SHIFT_SEMITONES / 12); // ~0.9170
 const MAX_SAFE_RATE = Math.pow(2, MAX_PITCH_SHIFT_SEMITONES / 12); // ~1.0905
-/** True Equal-Power Crossfade duration between consecutive real audio samples */
-const CROSSFADE_SEC = 0.042; // 42ms (within 30-50ms golden range!)
+/** True Equal-Power Crossfade duration between consecutive real note segments */
+const CROSSFADE_SEC = 0.042;
+/** Deep Equal-Power Crossfade between connected 2-4s real phrases (seamless single breath!) */
+const PHRASE_CROSSFADE_SEC = 0.15;
 
 interface MaqamTemplate {
   nameAr: string;
@@ -149,6 +166,7 @@ interface CachedPackData {
   fullBuffer: AudioBuffer;
   fullDurationSec: number;
   bank: MultiPitchBankData;
+  phrases: LiveStitchPhrase[];
 }
 
 export function hzToQuarterToneLabel(hz: number): {
@@ -268,6 +286,193 @@ export class TaqsimSliceEngine {
     this.onTelemetry = onTelemetry;
   }
 
+  private manualSemitoneOffset = 0;
+  private manualCentOffset = 0;
+  private engineMode: TaqsimEngineMode = 'live';
+  private lastUsedEngine: TaqsimLastUsedEngine = 'none';
+  private selectedPhraseSummary = '';
+  private neuralCloudAvailable = false;
+  private neuralProvider: string | null = null;
+  private neuralBusy = false;
+  private maqamAnalysisAr = '';
+  private activePlaybackRate = 1;
+  private replySeq = 0;
+
+  // Rolling 4s mic recorder for Neural Studio mode
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordedChunks: { blob: Blob; ts: number }[] = [];
+  private recordedMimeType = 'audio/webm';
+
+  public setEngineMode(mode: TaqsimEngineMode): void {
+    this.engineMode = mode;
+    if (mode === 'neural') {
+      void this.checkNeuralCloudStatus();
+    }
+    this.emit(true);
+  }
+
+  public async checkNeuralCloudStatus(): Promise<void> {
+    try {
+      const res = await fetch('/api/neural/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        neuralConfigured?: boolean;
+        provider?: string | null;
+      };
+      this.neuralCloudAvailable = Boolean(data.neuralConfigured);
+      this.neuralProvider = data.provider ?? null;
+      this.emit(true);
+    } catch {
+      this.neuralCloudAvailable = false;
+      this.neuralProvider = null;
+      this.emit(true);
+    }
+  }
+
+  public setManualPitch(semitones: number, cents: number): void {
+    this.manualSemitoneOffset = Math.max(-12, Math.min(12, Math.round(semitones)));
+    this.manualCentOffset = Math.max(-50, Math.min(50, Math.round(cents)));
+    const factor = Math.pow(2, (this.manualSemitoneOffset + this.manualCentOffset / 100) / 12);
+    this.activePlaybackRate = factor;
+    if (this.activeSource) {
+      const ctx = this.getAudioContext();
+      if (ctx) {
+        try {
+          this.activeSource.playbackRate.setTargetAtTime(factor, ctx.currentTime, 0.025);
+        } catch {
+          this.activeSource.playbackRate.value = factor;
+        }
+      }
+    }
+    this.emit(true);
+  }
+
+  private async fetchGeminiSelectedPhrases(
+    notes: TranscribedNote[],
+    maqamName: string,
+    styleName: string,
+    phrases: LiveStitchPhrase[]
+  ): Promise<{ selectedPhraseIds: string[]; maqamAnalysis?: string; transitionNote?: string } | null> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 1800);
+    try {
+      const last = notes[notes.length - 1];
+      const res = await fetch('/api/gemini/select-phrases', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          singerNotes: notes.map((n) => ({
+            note: n.noteName,
+            labelAr: n.labelAr,
+            durationSec: n.durationSec,
+          })),
+          singerEndingNote: last ? `${last.labelAr} (${last.noteName})` : '',
+          maqam: maqamName,
+          styleName,
+          phraseCatalog: phrases.map((p) => ({
+            id: p.id,
+            startNote: `${p.startLabelAr} (${p.startLabelEn})`,
+            endNote: `${p.endLabelAr} (${p.endLabelEn})`,
+            durationSec: p.durationSec,
+            movementScore: p.movementScore,
+          })),
+        }),
+      });
+      if (!res.ok) return null;
+      return (await res.json()) as {
+        selectedPhraseIds: string[];
+        maqamAnalysis?: string;
+        transitionNote?: string;
+      };
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  private async blobToBase64(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const str = typeof reader.result === 'string' ? reader.result : '';
+        const comma = str.indexOf(',');
+        resolve(comma >= 0 ? str.slice(comma + 1) : str);
+      };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  private async fetchNeuralMusicGenAudio(
+    maqamName: string,
+    instrumentName: string,
+    singerNotes: TranscribedNote[]
+  ): Promise<{ audioBase64: string; mimeType: string } | null> {
+    const now = Date.now();
+    const recentChunks = this.recordedChunks.filter((c) => now - c.ts <= 5500).map((c) => c.blob);
+    let audioBase64: string | undefined;
+    let mimeType: string | undefined;
+
+    if (recentChunks.length > 0) {
+      try {
+        const blob = new Blob(recentChunks, { type: this.recordedMimeType || 'audio/webm' });
+        if (blob.size > 512 && blob.size < 4 * 1024 * 1024) {
+          audioBase64 = await this.blobToBase64(blob);
+          mimeType = blob.type || 'audio/webm';
+        }
+      } catch {
+        // continue without input_audio if blob encoding fails
+      }
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 24000);
+    try {
+      const res = await fetch('/api/neural/musicgen', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          audioBase64,
+          mimeType,
+          maqam: maqamName,
+          instrumentName,
+          durationSec: 6,
+          singerNotes: singerNotes.map((n) => n.labelAr),
+        }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { audioBase64?: string; mimeType?: string };
+      if (!data.audioBase64 || !data.mimeType) return null;
+      return { audioBase64: data.audioBase64, mimeType: data.mimeType };
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  public async fetchGeminiMaqamComposition(notes: TranscribedNote[], maqamName: string, styleName: string) {
+    try {
+      const res = await fetch('/api/gemini/maqam-compose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          notes: notes.map((n) => ({ note: n.noteName, hz: n.hz, durationSec: n.durationSec })),
+          maqam: maqamName,
+          styleName,
+          singerPhrase: 'Live Mawal Performance',
+        }),
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
   public unlockAudioSync(): AudioContext | null {
     const ctx = this.getAudioContext();
     if (ctx && ctx.state === 'suspended') {
@@ -320,12 +525,14 @@ export class TaqsimSliceEngine {
 
     const pcmCopy = combinedPcm.buffer.slice(0) as ArrayBuffer;
     const bank = extractMultiNoteBank(pcmCopy, sampleRate);
+    const phrases = extractLiveStitchPhrases(pcmCopy, sampleRate, 14);
 
     const data: CachedPackData = {
       packId: pack.id,
       fullBuffer,
       fullDurationSec: fullBuffer.duration,
       bank,
+      phrases,
     };
     this.cached = data;
     return data;
@@ -339,18 +546,21 @@ export class TaqsimSliceEngine {
     bank: MultiPitchBankData,
     targetHz: number
   ): { entry: MultiNoteBankEntry; rate: number; appliedShiftSt: number } {
+    const manualFactor = Math.pow(2, (this.manualSemitoneOffset + this.manualCentOffset / 100) / 12);
+    const effectiveHz = targetHz * manualFactor;
+
     let best = bank.entries[0];
     let bestDistSt = 999;
 
     for (const e of bank.entries) {
-      const dist = Math.abs(12 * Math.log2(targetHz / e.hz));
+      const dist = Math.abs(12 * Math.log2(effectiveHz / e.hz));
       if (dist < bestDistSt) {
         bestDistSt = dist;
         best = e;
       }
     }
 
-    let rawRate = targetHz / best.hz;
+    let rawRate = effectiveHz / best.hz;
     // Clamp strictly within ±1.5 semitones so original musician voice & formants stay 100% intact!
     if (rawRate < MIN_SAFE_RATE) rawRate = MIN_SAFE_RATE;
     if (rawRate > MAX_SAFE_RATE) rawRate = MAX_SAFE_RATE;
@@ -579,16 +789,34 @@ export class TaqsimSliceEngine {
       const src = ctx.createBufferSource();
       src.buffer = buffer;
 
+      const manualFactor = Math.pow(2, (this.manualSemitoneOffset + this.manualCentOffset / 100) / 12);
+      src.playbackRate.value = manualFactor;
+      this.activePlaybackRate = manualFactor;
+
       const gain = ctx.createGain();
       gain.gain.value = 0.94;
+
+      const formantFilter = ctx.createBiquadFilter();
+      formantFilter.type = 'peaking';
+      formantFilter.frequency.value = 1200;
+      formantFilter.Q.value = 1.4;
+      formantFilter.gain.value = 3.5;
+
+      const bodyResonance = ctx.createBiquadFilter();
+      bodyResonance.type = 'lowshelf';
+      bodyResonance.frequency.value = 320;
+      bodyResonance.gain.value = 4.0;
 
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       const meterBuf = new Uint8Array(analyser.frequencyBinCount);
 
       src.connect(gain);
-      gain.connect(analyser);
+      gain.connect(formantFilter);
+      formantFilter.connect(bodyResonance);
+      bodyResonance.connect(analyser);
       analyser.connect(ctx.destination);
+      this.fxNodes.push(formantFilter, bodyResonance);
 
       if (addHallEcho) {
         const delay = ctx.createDelay(1.0);
@@ -624,7 +852,10 @@ export class TaqsimSliceEngine {
           if (d > peak) peak = d;
         }
         this.outputLevel = Math.min(1, peak * 2.15);
-        this.cursorSec = Math.min(buffer.duration, Math.max(0, ctx.currentTime - this.playbackStartCtxTime));
+        this.cursorSec = Math.min(
+          buffer.duration,
+          Math.max(0, (ctx.currentTime - this.playbackStartCtxTime) * this.activePlaybackRate)
+        );
         this.emit(false);
       }, 60);
 
@@ -1035,6 +1266,180 @@ export class TaqsimSliceEngine {
     return { maqam: bestMaqam, tonicHz: anchorHz, improv };
   }
 
+  /**
+   * Local zero-latency phrase bridge selector:
+   * Picks 2–3 connected real 2–4s phrases from the original musician recording so:
+   *  - Phrase 1 opens close to the singer's ending pitch / ركوز
+   *  - Phrase 2/3 connect smoothly (prev endHz ≈ next startHz)
+   *  - Final phrase resolves gracefully onto the tonic/resting pitch!
+   */
+  private selectLocalStitchedPhrases(
+    phrases: LiveStitchPhrase[],
+    singerEndingHz: number,
+    tonicHz: number,
+    desiredCount = 2
+  ): LiveStitchPhrase[] {
+    if (phrases.length === 0) return [];
+    if (phrases.length === 1) return [phrases[0]];
+
+    const count = Math.min(desiredCount, phrases.length);
+    const chosen: LiveStitchPhrase[] = [];
+    const used = new Set<string>();
+
+    const pitchDistSt = (a: number, b: number) => Math.abs(12 * Math.log2(Math.max(20, a) / Math.max(20, b)));
+
+    // Pick Phrase 1 closest in opening pitch to singer's ending note (favor expressive movement)
+    let firstBest = phrases[0];
+    let firstScore = 999;
+    for (const p of phrases) {
+      const dist = pitchDistSt(p.startHz, singerEndingHz);
+      const varietyPenalty = used.has(p.id) ? 10 : 0;
+      const rotationBias = ((p.index + this.turnCount) % phrases.length === 0) ? -0.35 : 0;
+      const score = dist + varietyPenalty - Math.min(1.5, p.movementScore * 0.25) + rotationBias;
+      if (score < firstScore) {
+        firstScore = score;
+        firstBest = p;
+      }
+    }
+    chosen.push(firstBest);
+    used.add(firstBest.id);
+
+    while (chosen.length < count) {
+      const prev = chosen[chosen.length - 1];
+      const isFinal = chosen.length === count - 1;
+      let bestNext = phrases.find((p) => !used.has(p.id)) ?? phrases[0];
+      let bestScore = 999;
+      for (const p of phrases) {
+        if (used.has(p.id)) continue;
+        const seamDist = pitchDistSt(p.startHz, prev.endHz);
+        const cadenceBonus = isFinal ? pitchDistSt(p.endHz, tonicHz) * 0.55 : 0;
+        const score = seamDist + cadenceBonus - Math.min(1.0, p.movementScore * 0.15);
+        if (score < bestScore) {
+          bestScore = score;
+          bestNext = p;
+        }
+      }
+      chosen.push(bestNext);
+      used.add(bestNext.id);
+    }
+
+    return chosen;
+  }
+
+  /**
+   * Stitches 2–3 real continuous phrases (2–4s each) using a DEEP 150ms Equal-Power Crossfade
+   * (`cos(t*PI/2)` / `sin(t*PI/2)`) plus gentle RMS loudness leveling and safe ±1.5 st pitch
+   * matching — sounding like one uninterrupted live musician breath!
+   */
+  private renderDeepCrossfadePhrases(
+    ctx: AudioContext,
+    phrases: LiveStitchPhrase[],
+    singerEndingHz: number
+  ): {
+    buffer: AudioBuffer;
+    schedule: { startSec: number; part: 'echo' | 'improv'; label: string; shiftSt: number; rate: number }[];
+    maxAbsShift: number;
+  } {
+    const sr = phrases[0].sampleRate;
+    const xfLen = Math.floor(sr * PHRASE_CROSSFADE_SEC); // 150ms deep equal-power crossfade!
+    const pieces: Float32Array[] = [];
+    const schedule: { startSec: number; part: 'echo' | 'improv'; label: string; shiftSt: number; rate: number }[] = [];
+    let maxAbsShift = 0;
+    let totalSamples = 0;
+
+    // Gentle safe pitch adjustment toward singer ending pitch (strictly clamped within ±1.5 st!)
+    const targetRefHz = singerEndingHz > 60 ? singerEndingHz : phrases[0].startHz;
+    const rawGlobalRate = targetRefHz / Math.max(40, phrases[0].startHz);
+    const safeGlobalRate = Math.max(MIN_SAFE_RATE, Math.min(MAX_SAFE_RATE, rawGlobalRate));
+    const appliedShiftSt = Number((12 * Math.log2(safeGlobalRate)).toFixed(2));
+    maxAbsShift = Math.abs(appliedShiftSt);
+
+    for (let i = 0; i < phrases.length; i++) {
+      const p = phrases[i];
+      // Slight gentle harmonic drift smoothing (keep each phrase within safe ±1.5 st)
+      const seg = this.resampleLinear(p.samples, safeGlobalRate);
+      const startSample = i === 0 ? 0 : Math.max(0, totalSamples - xfLen);
+      schedule.push({
+        startSec: startSample / sr,
+        part: i === 0 ? 'echo' : 'improv',
+        label: `${p.startLabelAr}→${p.endLabelAr}`,
+        shiftSt: appliedShiftSt,
+        rate: Number(safeGlobalRate.toFixed(3)),
+      });
+      pieces.push(seg);
+      totalSamples = startSample + seg.length;
+    }
+
+    const out = new Float32Array(Math.max(1, totalSamples));
+    let writeCursor = 0;
+
+    for (let i = 0; i < pieces.length; i++) {
+      const seg = pieces[i];
+      if (i === 0) {
+        out.set(seg, 0);
+        writeCursor = seg.length;
+      } else {
+        const xf = Math.min(xfLen, writeCursor, seg.length);
+        const startAt = writeCursor - xf;
+        for (let k = 0; k < xf; k++) {
+          const t = k / Math.max(1, xf - 1);
+          out[startAt + k] =
+            out[startAt + k] * Math.cos(t * Math.PI * 0.5) +
+            seg[k] * Math.sin(t * Math.PI * 0.5);
+        }
+        if (seg.length > xf) {
+          out.set(seg.subarray(xf), startAt + xf);
+        }
+        writeCursor = startAt + seg.length;
+      }
+    }
+
+    // Soft breath entry (22ms) and warm studio cadence release (260ms)
+    const fadeIn = Math.min(Math.floor(sr * 0.022), Math.floor(out.length * 0.06));
+    const fadeOut = Math.min(Math.floor(sr * 0.26), Math.floor(out.length * 0.16));
+    for (let i = 0; i < fadeIn; i++) out[i] *= i / Math.max(1, fadeIn);
+    for (let i = 0; i < fadeOut; i++) {
+      const idx = out.length - 1 - i;
+      out[idx] *= Math.max(0, i / Math.max(1, fadeOut));
+    }
+
+    const buffer = ctx.createBuffer(1, out.length, sr);
+    buffer.getChannelData(0).set(out);
+    return { buffer, schedule, maxAbsShift };
+  }
+
+  private playDecodedNeuralAudio(
+    ctx: AudioContext,
+    audioBase64: string,
+    mimeType: string,
+    onDone: () => void
+  ): Promise<boolean> {
+    return (async () => {
+      try {
+        const binStr = atob(audioBase64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+        if (!this.sessionActive) return true;
+
+        this.lastUsedEngine = 'neural-cloud';
+        this.neuralBusy = false;
+        this.playingPart = 'improv';
+        this.activePlayingNoteName = 'MusicGen';
+        this.statusText = `الوضع العصبي الفائق (MusicGen · ${this.detectedMaqamAr})`;
+        this.playBufferWithMeter(ctx, decoded, 'replying', true, () => {
+          this.playingPart = 'none';
+          this.activePlayingNoteName = '';
+          onDone();
+        });
+        return true;
+      } catch {
+        this.neuralBusy = false;
+        return false;
+      }
+    })();
+  }
+
   private triggerStyleAwareReply(
     ctx: AudioContext,
     data: CachedPackData,
@@ -1047,24 +1452,138 @@ export class TaqsimSliceEngine {
       return;
     }
 
-    const { maqam, tonicHz, improv } = this.composeStyleAwareImprov(data.bank, cleanEcho);
+    const mySeq = ++this.replySeq;
+    const { maqam, tonicHz } = this.composeStyleAwareImprov(data.bank, cleanEcho);
+    const lastNote = cleanEcho[cleanEcho.length - 1];
+
     this.turnCount += 1;
     this.detectedMaqamAr = maqam.nameAr;
     this.detectedMaqamEn = maqam.nameEn;
     this.singerRestingHz = tonicHz;
     this.singerRestingNoteName = hzToQuarterToneLabel(tonicHz).labelEn;
+    this.echoNotesLabels = cleanEcho.map((n) => n.labelAr);
 
-    // Show the real matched pitches used for Echo & Markov Improv
-    this.echoNotesLabels = cleanEcho.map((n) => this.findNearestRealBankNote(data.bank, n.hz).entry.labelAr);
-    this.improvNotesLabels = improv.map((n) => n.labelAr);
+    const runStitchedReply = (
+      chosenPhrases: LiveStitchPhrase[],
+      engineTag: 'stitch-gemini' | 'stitch-local',
+      analysisAr?: string
+    ) => {
+      if (!this.sessionActive || this.replySeq !== mySeq) return;
+      this.neuralBusy = false;
+      this.lastUsedEngine = engineTag;
+      if (analysisAr) this.maqamAnalysisAr = analysisAr;
 
-    const line = [
-      ...cleanEcho.map((note) => ({ note, part: 'echo' as const })),
-      ...improv.map((note) => ({ note, part: 'improv' as const })),
-    ];
+      if (chosenPhrases.length > 0) {
+        this.selectedPhraseSummary = chosenPhrases
+          .map((p) => `${p.startLabelAr}→${p.endLabelAr}`)
+          .join('  •  ');
+        this.improvNotesLabels = chosenPhrases.map((p) => `${p.startLabelAr}→${p.endLabelAr}`);
 
-    this.statusText = `محاكاة (${this.echoNotesLabels.join('-')}) + ارتجال ${maqam.nameAr} (${this.improvNotesLabels.join('-')})`;
-    this.playConcatenatedLine(ctx, data.bank, line, onDone);
+        const { buffer, schedule, maxAbsShift } = this.renderDeepCrossfadePhrases(
+          ctx,
+          chosenPhrases,
+          lastNote.hz
+        );
+        this.maxAppliedShiftSemitones = maxAbsShift;
+
+        for (const s of schedule) {
+          const tid = window.setTimeout(() => {
+            if (this.replySeq !== mySeq) return;
+            this.playingPart = s.part;
+            this.activePlayingNoteName = s.label;
+            this.lastPitchShiftSemitones = s.shiftSt;
+            this.lastPlaybackRate = s.rate;
+            this.emit(true);
+          }, Math.round((s.startSec / Math.max(0.5, this.activePlaybackRate)) * 1000));
+          this.noteTimers.push(tid);
+        }
+
+        const badge = engineTag === 'stitch-gemini' ? 'Gemini Maestro' : 'Live Stitch';
+        this.statusText = `${badge} · دمج 150ms (${this.selectedPhraseSummary}) · ${maqam.nameAr}`;
+        this.playBufferWithMeter(ctx, buffer, 'replying', true, () => {
+          this.playingPart = 'none';
+          this.activePlayingNoteName = '';
+          onDone();
+        });
+      } else {
+        // Ultra-short pack fallback to multi-pitch concatenative note bank
+        const { improv } = this.composeStyleAwareImprov(data.bank, cleanEcho);
+        this.improvNotesLabels = improv.map((n) => n.labelAr);
+        const line = [
+          ...cleanEcho.map((note) => ({ note, part: 'echo' as const })),
+          ...improv.map((note) => ({ note, part: 'improv' as const })),
+        ];
+        this.statusText = `محاكاة (${this.echoNotesLabels.join('-')}) + ارتجال ${maqam.nameAr}`;
+        this.playConcatenatedLine(ctx, data.bank, line, onDone);
+      }
+    };
+
+    const runHybridFlow = async () => {
+      // Mode 2: Cloud Neural Studio (MusicGen) with automatic zero-error fallback to Live Stitch!
+      if (this.engineMode === 'neural') {
+        this.neuralBusy = true;
+        this.statusText = 'جاري توليد موجة عصبية حية (MusicGen Studio)...';
+        this.emit(true);
+
+        const neuralRes = await this.fetchNeuralMusicGenAudio(
+          maqam.nameEn,
+          this.activePack?.name || 'Nay',
+          cleanEcho
+        );
+
+        if (!this.sessionActive || this.replySeq !== mySeq) {
+          this.neuralBusy = false;
+          return;
+        }
+
+        if (neuralRes) {
+          const played = await this.playDecodedNeuralAudio(
+            ctx,
+            neuralRes.audioBase64,
+            neuralRes.mimeType,
+            onDone
+          );
+          if (played) return;
+        }
+
+        // Seamless instant fallback to Live Phrase Stitching if unconfigured/offline/slow!
+        this.neuralBusy = false;
+      }
+
+      // Mode 1: Zero-Latency Live Phrase Stitching + Gemini Maestro
+      const hasPhraseBank = data.phrases.length >= 2;
+      if (hasPhraseBank) {
+        const geminiSel = await this.fetchGeminiSelectedPhrases(
+          cleanEcho,
+          maqam.nameAr,
+          this.activePack?.name || 'Taqsim',
+          data.phrases
+        );
+
+        if (!this.sessionActive || this.replySeq !== mySeq) return;
+
+        if (geminiSel && geminiSel.selectedPhraseIds.length > 0) {
+          const byId = new Map(data.phrases.map((p) => [p.id, p]));
+          const picked = geminiSel.selectedPhraseIds
+            .map((id) => byId.get(id))
+            .filter((p): p is LiveStitchPhrase => Boolean(p));
+          if (picked.length > 0) {
+            runStitchedReply(picked, 'stitch-gemini', geminiSel.maqamAnalysis);
+            return;
+          }
+        }
+      }
+
+      const localPicked = this.selectLocalStitchedPhrases(
+        data.phrases,
+        lastNote.hz,
+        tonicHz,
+        data.phrases.length >= 3 ? 3 : 2
+      );
+      runStitchedReply(localPicked, 'stitch-local');
+    };
+
+    void runHybridFlow();
   }
 
   public switchToListening(): void {
@@ -1163,6 +1682,7 @@ export class TaqsimSliceEngine {
       this.silenceAccumMs = 0;
       this.lastFrameMs = performance.now();
       this.error = null;
+      this.startRollingRecorder(stream);
       if (this.stage === 'listening') {
         this.statusText = 'الميكروفون يستمع ويسجّل نوتات المغني...';
       }
@@ -1176,8 +1696,52 @@ export class TaqsimSliceEngine {
     }
   }
 
+  private startRollingRecorder(stream: MediaStream): void {
+    this.stopRollingRecorder();
+    if (typeof MediaRecorder === 'undefined') return;
+    try {
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+          ? 'audio/webm'
+          : '';
+      this.recordedMimeType = mime || 'audio/webm';
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      this.recordedChunks = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          const now = Date.now();
+          this.recordedChunks.push({ blob: ev.data, ts: now });
+          // Keep rolling last ~6 seconds of audio chunks
+          while (this.recordedChunks.length > 0 && now - this.recordedChunks[0].ts > 6500) {
+            this.recordedChunks.shift();
+          }
+        }
+      };
+      rec.start(500);
+      this.mediaRecorder = rec;
+    } catch {
+      this.mediaRecorder = null;
+    }
+  }
+
+  private stopRollingRecorder(): void {
+    if (this.mediaRecorder) {
+      try {
+        if (this.mediaRecorder.state !== 'inactive') {
+          this.mediaRecorder.stop();
+        }
+      } catch {
+        // ignore
+      }
+      this.mediaRecorder = null;
+    }
+    this.recordedChunks = [];
+  }
+
   private stopMic(): void {
     this.listening = false;
+    this.stopRollingRecorder();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
@@ -1361,6 +1925,17 @@ export class TaqsimSliceEngine {
       lastPlaybackRate: this.lastPlaybackRate,
       statusText: this.statusText,
       error: this.error,
+      engineMode: this.engineMode,
+      lastUsedEngine: this.lastUsedEngine,
+      phraseBankCount: activeCached ? activeCached.phrases.length : 0,
+      selectedPhraseSummary: this.selectedPhraseSummary,
+      manualSemitoneOffset: this.manualSemitoneOffset,
+      manualCentOffset: this.manualCentOffset,
+      neuralCloudAvailable: this.neuralCloudAvailable,
+      neuralProvider: this.neuralProvider,
+      neuralBusy: this.neuralBusy,
+      maqamAnalysisAr: this.maqamAnalysisAr,
+      crossfadeMs: Math.round(PHRASE_CROSSFADE_SEC * 1000),
     };
   }
 

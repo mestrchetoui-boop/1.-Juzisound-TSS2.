@@ -3,15 +3,18 @@ import {
   AudioWaveform,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Loader2,
   Mic,
   Pin,
   Play,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import { useI18n } from '../i18n/translations';
 import { midiToNoteName } from '../engine/maqamat';
@@ -76,6 +79,8 @@ export const AiTaqsimModal: React.FC<AiTaqsimModalProps> = ({
   const [slicePct, setSlicePct] = useState(0);
   const [sliceError, setSliceError] = useState<string | null>(null);
   const [expandedPackId, setExpandedPackId] = useState<string | null>(null);
+  const [semitoneOffset, setSemitoneOffset] = useState<number>(0);
+  const [centOffset, setCentOffset] = useState<number>(0);
 
   const selectedPack = useMemo(
     () => packs.find((p) => p.id === selectedPackId) ?? packs[0] ?? null,
@@ -86,6 +91,12 @@ export const AiTaqsimModal: React.FC<AiTaqsimModalProps> = ({
   useEffect(() => {
     engine.setPack(selectedPack);
   }, [engine, selectedPack]);
+
+  useEffect(() => {
+    if (open) {
+      void engine.checkNeuralCloudStatus();
+    }
+  }, [engine, open]);
 
   // Default to upload tab when no packs exist yet
   useEffect(() => {
@@ -410,6 +421,201 @@ export const AiTaqsimModal: React.FC<AiTaqsimModalProps> = ({
                         )}
                     </div>
 
+                    {/* Hybrid Engine Mode Toggle: Zero-Latency Live vs Cloud Neural Studio */}
+                    <div className="rounded-lg border border-[#1E3B4B] bg-[#060D14] p-2 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[10px] font-extrabold text-[#A5F3FC]">
+                          {isAr ? 'وضع المحرك الهجين (Hybrid AI Engine)' : 'Hybrid AI Engine Mode'}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                            telemetry.neuralCloudAvailable
+                              ? 'bg-[#052E16] border-[#34D399]/60 text-[#6EE7B7]'
+                              : 'bg-[#1E293B] border-[#475569] text-[#CBD5E1]'
+                          }`}
+                        >
+                          <Cloud className="w-2.5 h-2.5" />
+                          <span>
+                            {telemetry.neuralCloudAvailable
+                              ? isAr
+                                ? `MusicGen متصل (${telemetry.neuralProvider})`
+                                : `MusicGen Ready (${telemetry.neuralProvider})`
+                              : isAr
+                                ? 'احتياطي لحظي تلقائي (Live Fallback)'
+                                : 'Auto Live Fallback'}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => engine.setEngineMode('live')}
+                          className={`h-8 px-2.5 rounded-md border text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                            telemetry.engineMode === 'live'
+                              ? 'bg-gradient-to-b from-[#06B6D4] to-[#0E7490] border-[#A5F3FC] text-[#041319] shadow-[0_0_10px_rgba(34,211,238,0.35)]'
+                              : 'bg-[#0A151F] border-[#1F3A4A] text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          <Zap className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {isAr ? 'الوضع اللحظي المباشر (Live)' : 'Zero-Latency Live'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => engine.setEngineMode('neural')}
+                          className={`h-8 px-2.5 rounded-md border text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                            telemetry.engineMode === 'neural'
+                              ? 'bg-gradient-to-b from-[#A855F7] to-[#6B21A8] border-[#E9D5FF] text-white shadow-[0_0_10px_rgba(168,85,247,0.45)]'
+                              : 'bg-[#0A151F] border-[#1F3A4A] text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          <Cloud className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            {isAr ? 'الوضع العصبي الفائق (Neural Studio)' : 'Neural Studio (MusicGen)'}
+                          </span>
+                        </button>
+                      </div>
+                      <p className="text-[9px] text-[#94A3B8] leading-snug">
+                        {telemetry.engineMode === 'neural'
+                          ? isAr
+                            ? 'يرسل آخر 4 ثوانٍ من صوت المغني عبر الخادم لتوليد رد عصبي بجودة استوديو (MusicGen)، ويعود تلقائياً للدمج اللحظي إذا لم يتوفر مفتاح سحابي أو انقطع الإنترنت.'
+                            : 'Sends the last 4s of vocals to the server MusicGen proxy, and seamlessly falls back to Live Phrase Stitching if unconfigured or offline.'
+                          : isAr
+                            ? 'يدمج 2–3 عبارات حقيقية متصلة (2–4 ثوانٍ) بتداخل 150ms عميق واختيار Gemini Maestro الفوري دون أي تأخير في اللايف.'
+                            : 'Stitches 2–3 real continuous phrases (2–4s) with a deep 150ms crossfade selected instantly by Gemini Maestro.'}
+                      </p>
+                      {(telemetry.lastUsedEngine !== 'none' || telemetry.phraseBankCount > 0 || telemetry.neuralBusy) && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[9px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#063225] border border-[#34D399]/50 text-[#6EE7B7]">
+                            {isAr ? `تداخل ${telemetry.crossfadeMs}ms` : `${telemetry.crossfadeMs}ms Crossfade`}
+                          </span>
+                          {telemetry.phraseBankCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#0A1D29] border border-[#1E4B63] text-[#7DD3FC]">
+                              {isAr ? `${telemetry.phraseBankCount} عبارة جاهزة` : `${telemetry.phraseBankCount} phrases`}
+                            </span>
+                          )}
+                          {telemetry.neuralBusy && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#3B0764] border border-[#C084FC] text-[#F3E8FF] animate-pulse">
+                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                              {isAr ? 'توليد عصبي...' : 'Generating...'}
+                            </span>
+                          )}
+                          {!telemetry.neuralBusy && telemetry.lastUsedEngine !== 'none' && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded border ${
+                                telemetry.lastUsedEngine === 'neural-cloud'
+                                  ? 'bg-[#3B0764] border-[#C084FC] text-[#F3E8FF]'
+                                  : telemetry.lastUsedEngine === 'stitch-gemini'
+                                    ? 'bg-[#0C4A6E] border-[#38BDF8] text-[#E0F2FE]'
+                                    : 'bg-[#3B2506] border-[#FDE047]/60 text-[#FEF08A]'
+                              }`}
+                            >
+                              {telemetry.lastUsedEngine === 'neural-cloud'
+                                ? 'MusicGen Cloud'
+                                : telemetry.lastUsedEngine === 'stitch-gemini'
+                                  ? 'Gemini Maestro'
+                                  : isAr
+                                    ? 'دمج محلي فوري'
+                                    : 'Local Stitch'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {telemetry.maqamAnalysisAr && (
+                        <p className="text-[10px] text-[#FEF08A] bg-[#1C160B] border border-[#4B3816] rounded px-2 py-1">
+                          {telemetry.maqamAnalysisAr}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Manual Pitch & Virtual Test Bar */}
+                    <div className="flex flex-wrap items-center gap-2 bg-[#09090C] border border-[#2D2513] rounded-lg p-2" dir="ltr">
+                      <span className="text-[10px] font-bold text-[#FDE047] uppercase px-1">
+                        {isAr ? 'ضبط الطبقة (Pitch)' : 'Pitch Controls'}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Math.max(-12, semitoneOffset - 1);
+                            setSemitoneOffset(next);
+                            engine.setManualPitch(next, centOffset);
+                          }}
+                          className="h-7 px-2 rounded bg-[#1C160B] hover:bg-[#2D2513] border border-[#4B3816] text-[#FEF08A] text-xs font-bold cursor-pointer"
+                        >
+                          -1 st
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Math.min(12, semitoneOffset + 1);
+                            setSemitoneOffset(next);
+                            engine.setManualPitch(next, centOffset);
+                          }}
+                          className="h-7 px-2 rounded bg-[#1C160B] hover:bg-[#2D2513] border border-[#4B3816] text-[#FEF08A] text-xs font-bold cursor-pointer"
+                        >
+                          +1 st
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = centOffset <= -50 ? -50 : -50;
+                            setCentOffset(next);
+                            engine.setManualPitch(semitoneOffset, next);
+                          }}
+                          className={`h-7 px-2 rounded border text-xs font-bold cursor-pointer ${
+                            centOffset === -50
+                              ? 'bg-[#0E7490] border-[#67E8F9] text-white'
+                              : 'bg-[#1C160B] hover:bg-[#2D2513] border-[#4B3816] text-[#A5F3FC]'
+                          }`}
+                        >
+                          -50¢
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = centOffset >= 50 ? 50 : 50;
+                            setCentOffset(next);
+                            engine.setManualPitch(semitoneOffset, next);
+                          }}
+                          className={`h-7 px-2 rounded border text-xs font-bold cursor-pointer ${
+                            centOffset === 50
+                              ? 'bg-[#0E7490] border-[#67E8F9] text-white'
+                              : 'bg-[#1C160B] hover:bg-[#2D2513] border-[#4B3816] text-[#A5F3FC]'
+                          }`}
+                        >
+                          +50¢
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSemitoneOffset(0);
+                            setCentOffset(0);
+                            engine.setManualPitch(0, 0);
+                          }}
+                          className="h-7 px-2.5 rounded bg-[#3A1010] hover:bg-[#5A1515] border border-[#FCA5A5] text-[#FECACA] text-xs font-extrabold cursor-pointer"
+                        >
+                          0 (تصفير)
+                        </button>
+                        <span className="font-mono text-xs font-bold text-[#34D399] px-2 bg-black/60 rounded border border-[#10B981]/40">
+                          {(semitoneOffset + centOffset / 100) >= 0 ? '+' : ''}
+                          {(semitoneOffset + centOffset / 100).toFixed(centOffset !== 0 ? 1 : 0)} st
+                        </span>
+                      </div>
+
+                      {selectedPack && (
+                        <button
+                          type="button"
+                          onClick={() => engine.startVirtualSimulation(activeInstrumentId, selectedPack)}
+                          className="ml-auto h-7 px-3 rounded bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:brightness-110 border border-[#FDE047] text-[#0A0805] text-xs font-extrabold flex items-center gap-1 cursor-pointer shadow"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>{isAr ? 'تجربة محاسبة افتراضية (اختبار مؤقت)' : 'Virtual Singer Test'}</span>
+                        </button>
+                      )}
+                    </div>
+
                     {/* Full Continuous Track Progress Bar */}
                     {telemetry.totalDurationSec > 0 && (
                       <div>
@@ -551,7 +757,7 @@ export const AiTaqsimModal: React.FC<AiTaqsimModalProps> = ({
                               </span>
                             ))}
                             <span className="px-1.5 py-0.5 rounded bg-[#063225] border border-[#34D399]/50 text-[#6EE7B7] text-[9px] font-bold">
-                              {isAr ? 'Crossfade 42ms' : '42ms Crossfade'}
+                              {isAr ? `Crossfade ${telemetry.crossfadeMs}ms` : `${telemetry.crossfadeMs}ms Crossfade`}
                             </span>
                           </div>
                         )}

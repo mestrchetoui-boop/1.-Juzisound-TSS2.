@@ -947,6 +947,271 @@ export function extractMultiNoteBank(
   return { entries, markovNext, sampleRate };
 }
 
+export interface LiveStitchPhrase {
+  id: string;
+  index: number;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  startHz: number;
+  startQMidi: number;
+  startLabelAr: string;
+  startLabelEn: string;
+  endHz: number;
+  endQMidi: number;
+  endLabelAr: string;
+  endLabelEn: string;
+  dominantHz: number;
+  movementScore: number;
+  rmsLevel: number;
+  samples: Float32Array;
+  sampleRate: number;
+}
+
+/**
+ * Extracts real connected phrases (2.0–4.0 seconds) from the original musician recording
+ * and classifies every phrase by its REAL opening pitch (`startHz`) and resting pitch
+ * / ركوز (`endHz`) so the Hybrid AI Engine can stitch 2–3 authentic phrases with a
+ * deep 150ms equal-power crossfade!
+ */
+export function extractLiveStitchPhrases(
+  pcm16: ArrayBuffer,
+  sampleRate: number,
+  maxPhrases = 14
+): LiveStitchPhrase[] {
+  const pcm = new Int16Array(pcm16);
+  const totalSec = pcm.length / sampleRate;
+  if (totalSec < 0.8 || pcm.length < 2048) return [];
+
+  const full = new Float32Array(pcm.length);
+  for (let i = 0; i < pcm.length; i++) full[i] = pcm[i] / 32768;
+
+  const measureEdgeHz = (startIdx: number, endIdx: number, fallbackHz: number): number => {
+    const len = endIdx - startIdx;
+    const frameSize = sampleRate >= 20000 ? 2048 : 1024;
+    if (len < frameSize) return fallbackHz;
+    const hop = Math.max(256, Math.floor(len / 8));
+    const buf = new Float32Array(frameSize);
+    const readings: { hz: number; w: number }[] = [];
+    for (let pos = startIdx; pos + frameSize <= endIdx; pos += hop) {
+      buf.set(full.subarray(pos, pos + frameSize));
+      const res = detectPitchYin(buf, sampleRate, 80, 1050, 0.16);
+      if (res.hz > 0 && res.confidence >= 0.56 && res.rms >= 0.01) {
+        readings.push({ hz: res.hz, w: res.rms * res.confidence });
+      }
+    }
+    if (readings.length === 0) return fallbackHz;
+    readings.sort((a, b) => a.hz - b.hz);
+    const totalW = readings.reduce((s, r) => s + r.w, 0);
+    let acc = 0;
+    for (const r of readings) {
+      acc += r.w;
+      if (acc >= totalW * 0.5) return Number(r.hz.toFixed(2));
+    }
+    return Number(readings[Math.floor(readings.length / 2)].hz.toFixed(2));
+  };
+
+  // Very short audio clip fallback: return the clip itself as a single real phrase
+  if (totalSec <= 4.3) {
+    const domHz = measureWindowDominantHz(pcm16, sampleRate, 0, totalSec, 293.66);
+    const edgeLen = Math.min(full.length, Math.floor(sampleRate * 0.75));
+    const startHz = measureEdgeHz(0, edgeLen, domHz);
+    const endHz = measureEdgeHz(Math.max(0, full.length - edgeLen), full.length, domHz);
+    const startQ = Math.round((69 + 12 * Math.log2(startHz / 440)) * 2) / 2;
+    const endQ = Math.round((69 + 12 * Math.log2(endHz / 440)) * 2) / 2;
+    const sLbl = qMidiToLabels(startQ);
+    const eLbl = qMidiToLabels(endQ);
+    let sumSq = 0;
+    for (let i = 0; i < full.length; i++) sumSq += full[i] * full[i];
+    return [
+      {
+        id: 'sp_0',
+        index: 0,
+        startSec: 0,
+        endSec: Number(totalSec.toFixed(2)),
+        durationSec: Number(totalSec.toFixed(2)),
+        startHz,
+        startQMidi: startQ,
+        startLabelAr: sLbl.ar,
+        startLabelEn: sLbl.en,
+        endHz,
+        endQMidi: endQ,
+        endLabelAr: eLbl.ar,
+        endLabelEn: eLbl.en,
+        dominantHz: domHz,
+        movementScore: 1,
+        rmsLevel: Number(Math.sqrt(sumSq / Math.max(1, full.length)).toFixed(4)),
+        samples: full,
+        sampleRate,
+      },
+    ];
+  }
+
+  // Profile pitch + energy every 120ms for accurate phrase segmentation
+  const hopSec = 0.12;
+  const hopSamples = Math.max(1, Math.floor(sampleRate * hopSec));
+  const frameSize = sampleRate >= 20000 ? 2048 : 1024;
+  const numSteps = Math.max(1, Math.floor((full.length - frameSize) / hopSamples));
+  const rmsArr = new Float32Array(numSteps);
+  const midiArr = new Float32Array(numSteps);
+  const hzArr = new Float32Array(numSteps);
+  const confArr = new Float32Array(numSteps);
+  const buf = new Float32Array(frameSize);
+  let peakRms = 0;
+
+  for (let i = 0; i < numSteps; i++) {
+    const off = i * hopSamples;
+    buf.set(full.subarray(off, off + frameSize));
+    const res = detectPitchYin(buf, sampleRate, 80, 1050, 0.16);
+    rmsArr[i] = res.rms;
+    if (res.rms > peakRms) peakRms = res.rms;
+    if (res.hz > 0 && res.confidence >= 0.54 && res.rms >= 0.01) {
+      hzArr[i] = res.hz;
+      midiArr[i] = 69 + 12 * Math.log2(res.hz / 440);
+      confArr[i] = res.confidence;
+    }
+  }
+
+  const energyFloor = Math.max(0.012, peakRms * 0.16);
+
+  interface Cand {
+    sStep: number;
+    eStep: number;
+    score: number;
+  }
+  const cands: Cand[] = [];
+  const winSecs = [2.6, 3.2, 3.8, 2.2];
+  const strideSteps = Math.max(2, Math.floor(0.75 / hopSec));
+
+  for (const wSec of winSecs) {
+    const wSteps = Math.max(10, Math.floor(wSec / hopSec));
+    if (wSteps >= numSteps) continue;
+
+    for (let s = 0; s + wSteps <= numSteps; s += strideSteps) {
+      const e = s + wSteps;
+      let rmsSum = 0;
+      let voiced = 0;
+      let travel = 0;
+      let prevM = 0;
+      const midis: number[] = [];
+
+      for (let i = s; i < e; i++) {
+        rmsSum += rmsArr[i];
+        const m = midiArr[i];
+        if (m > 0 && rmsArr[i] >= energyFloor) {
+          voiced++;
+          midis.push(m);
+          if (prevM > 0) {
+            const d = Math.abs(m - prevM);
+            if (d <= 9) travel += d;
+          }
+          prevM = m;
+        }
+      }
+      const avgRms = rmsSum / wSteps;
+      const voicedRatio = voiced / wSteps;
+      if (avgRms < energyFloor * 0.9 || voicedRatio < 0.34) continue;
+
+      const meanM = midis.reduce((a, b) => a + b, 0) / midis.length;
+      const stdM = Math.sqrt(midis.reduce((a, b) => a + (b - meanM) ** 2, 0) / midis.length);
+
+      // Gently reward edges that start/end on quieter breath points so 150ms crossfade is silky
+      const edgePenalty = (rmsArr[s] + rmsArr[Math.min(numSteps - 1, e - 1)]) / Math.max(0.02, peakRms * 2);
+      const score = stdM * 2.2 + travel * 0.18 + voicedRatio * 2.6 - edgePenalty * 0.45;
+      cands.push({ sStep: s, eStep: e, score });
+    }
+  }
+
+  cands.sort((a, b) => b.score - a.score);
+
+  const chosen: Cand[] = [];
+  const minOverlapGapSteps = Math.floor(0.8 / hopSec);
+  for (const c of cands) {
+    if (chosen.length >= maxPhrases) break;
+    const overlaps = chosen.some(
+      (k) => !(c.eStep + minOverlapGapSteps <= k.sStep || c.sStep >= k.eStep + minOverlapGapSteps)
+    );
+    if (!overlaps) chosen.push(c);
+  }
+
+  // Fallback evenly-spaced 3s phrases if recording is extremely uniform
+  if (chosen.length === 0) {
+    const segSteps = Math.min(numSteps, Math.floor(3.0 / hopSec));
+    for (let s = 0; s + segSteps <= numSteps && chosen.length < maxPhrases; s += Math.max(4, segSteps)) {
+      chosen.push({ sStep: s, eStep: s + segSteps, score: 1 });
+    }
+  }
+
+  const ordered = chosen.sort((a, b) => a.sStep - b.sStep);
+  const out: LiveStitchPhrase[] = [];
+
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const c = ordered[idx];
+    const startSample = findNearestZeroCrossing(full, Math.max(0, c.sStep * hopSamples), 420);
+    const endSample = findNearestZeroCrossing(
+      full,
+      Math.min(full.length - 1, c.eStep * hopSamples),
+      420
+    );
+    const rawSeg = full.slice(startSample, Math.min(full.length, Math.max(startSample + 2048, endSample)));
+
+    // Gentle per-phrase peak normalization while tracking natural RMS energy
+    let sumSq = 0;
+    let peak = 0;
+    for (let i = 0; i < rawSeg.length; i++) {
+      const v = rawSeg[i];
+      sumSq += v * v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+    const segRms = Math.sqrt(sumSq / Math.max(1, rawSeg.length));
+    const gain = peak > 0.01 ? Math.min(2.4, 0.88 / peak) : 1;
+    for (let i = 0; i < rawSeg.length; i++) {
+      rawSeg[i] = Math.max(-1, Math.min(1, rawSeg[i] * gain));
+    }
+
+    const startSec = Number((startSample / sampleRate).toFixed(2));
+    const endSec = Number(((startSample + rawSeg.length) / sampleRate).toFixed(2));
+    const domHz = measureWindowDominantHz(pcm16, sampleRate, startSec, endSec - startSec, 293.66);
+
+    const edgeLen = Math.min(Math.floor(rawSeg.length * 0.35), Math.floor(sampleRate * 0.72));
+    const startHz = measureEdgeHz(startSample, Math.min(full.length, startSample + edgeLen), domHz);
+    const endHz = measureEdgeHz(
+      Math.max(startSample, startSample + rawSeg.length - edgeLen),
+      Math.min(full.length, startSample + rawSeg.length),
+      domHz
+    );
+
+    const startQMidi = Math.round((69 + 12 * Math.log2(startHz / 440)) * 2) / 2;
+    const endQMidi = Math.round((69 + 12 * Math.log2(endHz / 440)) * 2) / 2;
+    const sLbl = qMidiToLabels(startQMidi);
+    const eLbl = qMidiToLabels(endQMidi);
+
+    out.push({
+      id: `sp_${idx}_${Math.round(startSec * 10)}`,
+      index: idx,
+      startSec,
+      endSec,
+      durationSec: Number((rawSeg.length / sampleRate).toFixed(2)),
+      startHz,
+      startQMidi,
+      startLabelAr: sLbl.ar,
+      startLabelEn: sLbl.en,
+      endHz,
+      endQMidi,
+      endLabelAr: eLbl.ar,
+      endLabelEn: eLbl.en,
+      dominantHz: domHz,
+      movementScore: Number(c.score.toFixed(2)),
+      rmsLevel: Number(segRms.toFixed(4)),
+      samples: rawSeg,
+      sampleRate,
+    });
+  }
+
+  return out;
+}
+
 /**
  * Encodes a Float32 audio slice as normalized mono 16-bit PCM with gentle click-free fade-in/out.
  */
